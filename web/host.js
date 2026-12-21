@@ -55,7 +55,7 @@
   // ───────────────────────────── 配置（对应 Electron main.js 的 config.json） ─────────────────────────────
 
   const DEFAULT_SERVER_URL = 'http://0.0.0.0:9527';
-  const APP_VERSION_CODE = 10001;
+  const APP_VERSION_CODE = 10002;
   const DEFAULT_PREFS = {
     show_channel_logo: true,
     auto_start: false,
