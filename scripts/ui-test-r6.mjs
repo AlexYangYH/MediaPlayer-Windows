@@ -79,11 +79,11 @@ const before = await page.evaluate(() => document.querySelector('#settingsList .
 check('焦点在画面比例项', (await page.evaluate(() => document.querySelector('#settingsList .set-item.focused .s-label').textContent)) === '画面比例');
 await press('Enter');
 const subOpened = await page.evaluate(() => ({
-  subVisible: !document.getElementById('settingsSub').classList.contains('hidden'),
-  subItems: Array.from(document.querySelectorAll('#settingsSub .sub-item .sub-label')).map(n => n.textContent),
-  checked: (document.querySelector('#settingsSub .sub-item.current .sub-label') || {}).textContent
+  subVisible: !document.getElementById('settingsFlyout').classList.contains('hidden'),
+  subItems: Array.from(document.querySelectorAll('#settingsFlyout .sub-item .sub-label')).map(n => n.textContent),
+  checked: (document.querySelector('#settingsFlyout .sub-item.current .sub-label') || {}).textContent
 }));
-check('画面比例 Enter 打开下一级选项列表', subOpened.subVisible && subOpened.subItems.length === 6 && subOpened.subItems.join(',') === '原始比例,铺满全屏,强制16:9,强制16:10,强制4:3,放大裁剪', JSON.stringify(subOpened));
+check('画面比例 Enter 在侧边打开选项浮层', subOpened.subVisible && subOpened.subItems.length === 6 && subOpened.subItems.join(',') === '原始比例,铺满全屏,强制16:9,强制16:10,强制4:3,放大裁剪', JSON.stringify(subOpened));
 check('下一级列表勾选当前值', subOpened.checked === before, JSON.stringify({ before, checked: subOpened.checked }));
 await press('ArrowDown');
 await press('Enter');
@@ -91,14 +91,15 @@ await page.waitForTimeout(100);
 const after = await page.evaluate(() => ({
   v: document.querySelector('#settingsList .set-item.focused .s-value').textContent,
   mode: window.__MP.S.prefs.scale_mode,
-  subClosed: document.getElementById('settingsSub').classList.contains('hidden')
+  subClosed: document.getElementById('settingsFlyout').classList.contains('hidden'),
+  mainVisible: !!document.querySelector('#settingsList .set-item')
 }));
-check('下一级列表选中后应用并实时刷新主列表显示', after.subClosed && after.v !== before && after.v === (await page.evaluate((m) => ({ 0: '原始比例', 5: '铺满全屏', 1: '强制16:9', 4: '强制16:10', 3: '强制4:3', 2: '放大裁剪' }[m] || '原始比例'), after.mode)), JSON.stringify({ before, after }));
+check('选项浮层选中后应用并实时刷新主列表显示', after.subClosed && after.mainVisible && after.v !== before && after.v === (await page.evaluate((m) => ({ 0: '原始比例', 5: '铺满全屏', 1: '强制16:9', 4: '强制16:10', 3: '强制4:3', 2: '放大裁剪' }[m] || '原始比例'), after.mode)), JSON.stringify({ before, after }));
 // 再打开一次：按 ← 应只返回上一级（设置菜单仍开着）
 await press('Enter');
 await press('ArrowLeft');
-const backState = await page.evaluate(() => ({ panel: window.__MP.S.activePanel, subHidden: document.getElementById('settingsSub').classList.contains('hidden') }));
-check('下一级列表按 ← 返回主列表（不关闭设置）', backState.panel === 'settings' && backState.subHidden, JSON.stringify(backState));
+const backState = await page.evaluate(() => ({ panel: window.__MP.S.activePanel, subHidden: document.getElementById('settingsFlyout').classList.contains('hidden') }));
+check('选项浮层按 ← 收起浮层（不关闭设置）', backState.panel === 'settings' && backState.subHidden, JSON.stringify(backState));
 await press('Escape');
 check('Esc 关闭设置', (await state()).panel === null);
 
@@ -182,9 +183,34 @@ const floatInfo = await page.evaluate(() => {
   return { floating: m.classList.contains('floating'), left: r.left, top: r.top, right: r.right, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight };
 });
 check('设置菜单跟随鼠标在光标处浮动弹出', floatInfo.floating && floatInfo.left >= 0 && floatInfo.top >= 0 && floatInfo.right <= floatInfo.vw && floatInfo.bottom <= floatInfo.vh && Math.abs(floatInfo.left - (640 + 10)) < 40 && Math.abs(floatInfo.top - (360 + 10)) < 40, JSON.stringify(floatInfo));
+// 纯鼠标：悬停在多选项（画面比例）上，自动在设置面板旁展开选项浮层
+const scaleRow = await page.evaluate(() => {
+  const row = Array.from(document.querySelectorAll('#settingsList .set-item')).find(n => n.querySelector('.s-label').textContent === '画面比例');
+  if (!row) return null;
+  const r = row.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+});
+if (scaleRow) await page.mouse.move(scaleRow.x, scaleRow.y);
+await page.waitForTimeout(300);
+const hoverFly = await page.evaluate(() => {
+  const f = document.getElementById('settingsFlyout');
+  const m = document.getElementById('settingsMenu');
+  return {
+    visible: !f.classList.contains('hidden'),
+    title: (f.querySelector('.sub-title') || {}).textContent,
+    opts: Array.from(f.querySelectorAll('.sub-item .sub-label')).map(n => n.textContent),
+    mainShown: !!document.querySelector('#settingsList .set-item'),
+    menuLeft: m.getBoundingClientRect().left,
+    flyRight: f.getBoundingClientRect().right,
+    flyLeft: f.getBoundingClientRect().left
+  };
+});
+check('悬停在多选项上自动在侧边展开选项浮层', hoverFly.visible && hoverFly.title === '画面比例' && hoverFly.mainShown && hoverFly.opts.length === 6, JSON.stringify(hoverFly));
+check('选项浮层展开在设置面板左/右侧（不遮挡面板）', hoverFly.visible && (hoverFly.flyRight <= hoverFly.menuLeft + 1 || hoverFly.flyLeft >= hoverFly.menuLeft), JSON.stringify(hoverFly));
 await page.mouse.click(640, 360, { button: 'right' });
 await page.waitForTimeout(120);
 check('鼠标右键再次关闭设置', (await state()).panel === null, JSON.stringify(await state()));
+check('关闭设置时选项浮层一并收起', await page.evaluate(() => document.getElementById('settingsFlyout').classList.contains('hidden')));
 
 // 10) 设置菜单里的「全屏播放」「迷你小窗播放」入口 + 小窗模式 Esc 退出
 await page.mouse.click(640, 360, { button: 'right' });
@@ -200,13 +226,13 @@ await page.evaluate(() => {
 });
 await page.waitForTimeout(120);
 const winSub = await page.evaluate(() => ({
-  subVisible: !document.getElementById('settingsSub').classList.contains('hidden'),
-  opts: Array.from(document.querySelectorAll('#settingsSub .sub-item .sub-label')).map(n => n.textContent),
-  checked: (document.querySelector('#settingsSub .sub-item.current .sub-label') || {}).textContent
+  subVisible: !document.getElementById('settingsFlyout').classList.contains('hidden'),
+  opts: Array.from(document.querySelectorAll('#settingsFlyout .sub-item .sub-label')).map(n => n.textContent),
+  checked: (document.querySelector('#settingsFlyout .sub-item.current .sub-label') || {}).textContent
 }));
-check('「全屏/画中画」点开下一级三选项列表', winSub.subVisible && winSub.opts.join(',') === '未开启,全屏,画中画' && winSub.checked === '全屏', JSON.stringify(winSub));
+check('「全屏/画中画」点开侧边三选项浮层', winSub.subVisible && winSub.opts.join(',') === '未开启,全屏,画中画' && winSub.checked === '全屏', JSON.stringify(winSub));
 await page.evaluate(() => {
-  const opt = Array.from(document.querySelectorAll('#settingsSub .sub-item')).find(n => n.innerText.includes('画中画'));
+  const opt = Array.from(document.querySelectorAll('#settingsFlyout .sub-item')).find(n => n.innerText.includes('画中画'));
   if (opt) opt.click();
 });
 await page.waitForTimeout(250);

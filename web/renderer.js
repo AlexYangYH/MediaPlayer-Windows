@@ -32,7 +32,7 @@
     btnAudio: $('btnAudio'), btnSubtitle: $('btnSubtitle'),
     zappingMenu: $('zappingMenu'), groupList: $('groupList'), channelList: $('channelList'),
     epgMenu: $('epgMenu'), epgList: $('epgList'), epgEmpty: $('epgEmpty'), epgLoading: $('epgLoading'),
-    settingsMenu: $('settingsMenu'), settingsList: $('settingsList'), settingsSubEl: $('settingsSub'), settingsVersion: $('settingsVersion'),
+    settingsMenu: $('settingsMenu'), settingsList: $('settingsList'), settingsFlyout: $('settingsFlyout'), settingsVersion: $('settingsVersion'),
     lineMenu: $('lineMenu'), lineMenuTitle: $('lineMenuTitle'), lineList: $('lineList'),
     trackMenu: $('trackMenu'), trackMenuTitle: $('trackMenuTitle'), trackList: $('trackList'),
     exitDialog: $('exitDialog'), aboutDialog: $('aboutDialog'), aboutList: $('aboutList'),
@@ -72,7 +72,7 @@
     epgCache: new Map(), epgList: [], currentEpgPrograms: [], epgLoading: false, epgChannelId: -1,
     activePanel: null,
     zFocus: 'channels', zGroupIndex: 0, zChannelIndex: 0, zGroupTimer: null, zHideTimer: null,
-    epgFocus: 0, settingsFocus: 0, settingsSub: null, settingsAnchor: null, mouseX: null, mouseY: null,
+    epgFocus: 0, settingsFocus: 0, settingsFlyout: null, settingsFlyoutAnchor: null, settingsFlyoutTimer: null, settingsFlyoutCloseTimer: null, settingsAnchor: null, mouseX: null, mouseY: null,
     lineFocus: 0, trackFocus: 0, trackType: 'audio', exitFocus: 0,
     settingsItems: [], aboutData: null,
     vodSeeking: false, vodCur: 0, vodDur: 0, seekHold: null, seekTimer: null,
@@ -1371,7 +1371,7 @@
     closeAllPanels();
     S.activePanel = 'settings';
     S.settingsFocus = 0;
-    S.settingsSub = null;
+    closeSettingsFlyout();
     // 设置菜单跟随鼠标位置弹出：优先用右键时的坐标，键盘/程序打开时用最近一次鼠标位置，都没有则停靠右侧
     const ax = (typeof px === 'number') ? px : S.mouseX;
     const ay = (typeof py === 'number') ? py : S.mouseY;
@@ -1385,10 +1385,8 @@
   }
 
   function closeSettings() {
+    closeSettingsFlyout();
     el.settingsMenu.classList.add('hidden');
-    el.settingsSubEl.classList.add('hidden');
-    el.settingsList.classList.remove('hidden');
-    S.settingsSub = null;
     if (S.activePanel === 'settings') S.activePanel = null;
   }
 
@@ -1423,13 +1421,7 @@
     settingsFocusables = S.schema.filter(it => !it.section);
     if (S.settingsFocus >= settingsFocusables.length) S.settingsFocus = settingsFocusables.length - 1;
     if (S.settingsFocus < 0) S.settingsFocus = 0;
-    if (S.settingsSub) {
-      const subIt = settingsFocusables.find(x => x.id === S.settingsSub.id);
-      if (!subIt || subIt.kind !== 'choice') S.settingsSub = null;
-    }
-    if (S.settingsSub) { renderSettingsSub(); return; }
-    el.settingsSubEl.classList.add('hidden');
-    el.settingsList.classList.remove('hidden');
+    if (S.settingsFlyout && !settingsFocusables.some(x => x.id === S.settingsFlyout.id && x.kind === 'choice')) closeSettingsFlyout();
     let fi = -1;
     let html = '';
     S.schema.forEach((it) => {
@@ -1453,10 +1445,19 @@
 
     Array.from(el.settingsList.querySelectorAll('.set-item')).forEach((node) => {
       const i = Number(node.dataset.fi);
-      node.onmouseenter = () => { S.settingsFocus = i; renderSettingsFocusOnly(); };
+      node.onmouseenter = () => {
+        S.settingsFocus = i; renderSettingsFocusOnly();
+        const hoverIt = settingsFocusables[i];
+        // 纯鼠标：悬停到多选项上，自动在设置面板右侧（放不下则左侧）展开选项浮层
+        if (hoverIt && hoverIt.kind === 'choice') scheduleSettingsFlyout(hoverIt, node);
+        else scheduleSettingsFlyoutClose();
+      };
       node.onclick = (ev) => {
         if (ev.target && ev.target.tagName === 'INPUT') return;
-        S.settingsFocus = i; renderSettingsFocusOnly(); activateSetting(i);
+        S.settingsFocus = i; renderSettingsFocusOnly();
+        const it = settingsFocusables[i];
+        if (it && it.kind === 'choice') openSettingsFlyout(it, node);
+        else activateSetting(i);
       };
     });
     Array.from(el.settingsList.querySelectorAll('input[type=range]')).forEach((inp) => {
@@ -1480,90 +1481,146 @@
     nodes.forEach((n) => n.classList.toggle('focused', Number(n.dataset.fi) === S.settingsFocus));
   }
 
-  // ── 多选项的下一级列表 ──
-  function currentSettingsSub() {
-    if (!S.settingsSub) return null;
-    const it = settingsFocusables.find(x => x.id === S.settingsSub.id);
-    if (!it || it.kind !== 'choice') { S.settingsSub = null; return null; }
+  // ── 多选项的侧边选项浮层（悬停或点击条目时贴着设置面板左/右侧展开） ──
+  function currentSettingsFlyout() {
+    if (!S.settingsFlyout) return null;
+    const it = settingsFocusables.find(x => x.id === S.settingsFlyout.id);
+    if (!it || it.kind !== 'choice') { S.settingsFlyout = null; return null; }
     return it;
   }
 
-  function openSettingsSub(it) {
+  function closeSettingsFlyout() {
+    clearTimeout(S.settingsFlyoutTimer);
+    clearTimeout(S.settingsFlyoutCloseTimer);
+    S.settingsFlyout = null;
+    if (el.settingsFlyout) {
+      el.settingsFlyout.classList.add('hidden');
+      el.settingsFlyout.innerHTML = '';
+    }
+  }
+
+  function scheduleSettingsFlyout(it, node) {
+    clearTimeout(S.settingsFlyoutCloseTimer);
+    if (S.settingsFlyout && S.settingsFlyout.id === it.id) { clearTimeout(S.settingsFlyoutTimer); return; }
+    clearTimeout(S.settingsFlyoutTimer);
+    S.settingsFlyoutTimer = setTimeout(() => {
+      if (S.activePanel !== 'settings') return;
+      const fi = settingsFocusables.findIndex(x => x.id === it.id);
+      const row = el.settingsList.querySelector(`.set-item[data-fi="${fi}"]`) || node;
+      openSettingsFlyout(it, row);
+    }, 90);
+  }
+
+  function scheduleSettingsFlyoutClose() {
+    clearTimeout(S.settingsFlyoutTimer);
+    clearTimeout(S.settingsFlyoutCloseTimer);
+    S.settingsFlyoutCloseTimer = setTimeout(() => {
+      if (S.settingsFlyout) closeSettingsFlyout();
+    }, 220);
+  }
+
+  function openSettingsFlyout(it, node, focusIdx) {
+    if (!it || it.kind !== 'choice' || S.activePanel !== 'settings') return;
+    clearTimeout(S.settingsFlyoutTimer);
+    clearTimeout(S.settingsFlyoutCloseTimer);
+    const rect = node && node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+    if (rect) {
+      S.settingsFlyoutAnchor = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+    } else if (S.settingsAnchor) {
+      const x = S.settingsAnchor.x, y = S.settingsAnchor.y;
+      S.settingsFlyoutAnchor = { left: x, right: x, top: y, bottom: y };
+    } else {
+      S.settingsFlyoutAnchor = null;
+    }
     const n = it.options ? it.options.length : 0;
     if (!n) return;
-    S.settingsSub = { id: it.id, focus: clamp(Number(it.current ? it.current() : 0) || 0, 0, n - 1) };
-    el.settingsList.classList.add('hidden');
-    el.settingsSubEl.classList.remove('hidden');
-    renderSettingsSub();
-  }
-
-  function closeSettingsSub() {
-    S.settingsSub = null;
-    el.settingsSubEl.classList.add('hidden');
-    el.settingsList.classList.remove('hidden');
-    renderSettings();
-  }
-
-  function renderSettingsSub() {
-    const it = currentSettingsSub();
-    if (!it) { renderSettings(); return; }
     const cur = Number(it.current ? it.current() : 0) || 0;
-    let html = `<div class="sub-head"><button class="sub-back" type="button" tabindex="-1" aria-label="返回">‹</button><span class="sub-title">${esc(it.label)}</span></div><div class="sub-list">`;
+    S.settingsFlyout = {
+      id: it.id,
+      focus: clamp(typeof focusIdx === 'number' ? focusIdx : cur, 0, n - 1)
+    };
+    el.settingsFlyout.classList.remove('hidden');
+    renderSettingsFlyout();
+  }
+
+  function positionSettingsFlyout() {
+    const f = el.settingsFlyout;
+    if (!f || f.classList.contains('hidden')) return;
+    const a = S.settingsFlyoutAnchor;
+    if (!a) return;
+    const gap = 8, margin = 12;
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+    const w = f.offsetWidth || 200;
+    const h = Math.min(f.offsetHeight || 200, vh - margin * 2);
+    // 默认贴在设置面板右侧；右侧放不下时翻到左侧，垂直方向与触发项顶部对齐并夹在视口内
+    let x = a.right + gap;
+    if (x + w > vw - margin) x = a.left - w - gap;
+    x = clamp(x, margin, Math.max(margin, vw - w - margin));
+    let y = a.top - 8;
+    y = clamp(y, margin, Math.max(margin, vh - h - margin));
+    f.style.left = `${Math.round(x)}px`;
+    f.style.top = `${Math.round(y)}px`;
+  }
+
+  function renderSettingsFlyout() {
+    const it = currentSettingsFlyout();
+    if (!it) { closeSettingsFlyout(); return; }
+    const cur = Number(it.current ? it.current() : 0) || 0;
+    let html = `<div class="sub-head"><span class="sub-title">${esc(it.label)}</span></div><div class="sub-list">`;
     it.options.forEach((op, i) => {
-      const cls = (i === cur ? ' current' : '') + (i === S.settingsSub.focus ? ' focused' : '');
+      const cls = (i === cur ? ' current' : '') + (i === S.settingsFlyout.focus ? ' focused' : '');
       html += `<div class="sub-item${cls}" data-oi="${i}"><span class="sub-check">${i === cur ? '✓' : ''}</span><span class="sub-label">${esc(op.label)}</span></div>`;
     });
     html += '</div>';
-    el.settingsSubEl.innerHTML = html;
+    el.settingsFlyout.innerHTML = html;
 
-    Array.from(el.settingsSubEl.querySelectorAll('.sub-item')).forEach((node) => {
+    Array.from(el.settingsFlyout.querySelectorAll('.sub-item')).forEach((node) => {
       const oi = Number(node.dataset.oi);
       node.onmouseenter = () => {
-        if (!S.settingsSub) return;
-        S.settingsSub.focus = oi;
-        renderSettingsSubFocusOnly();
+        if (!S.settingsFlyout) return;
+        S.settingsFlyout.focus = oi;
+        renderSettingsFlyoutFocusOnly();
       };
       node.onclick = (ev) => {
         ev.stopPropagation();
-        if (!S.settingsSub) return;
-        S.settingsSub.focus = oi;
-        renderSettingsSubFocusOnly();
-        selectSettingsOption(oi);
+        if (!S.settingsFlyout) return;
+        S.settingsFlyout.focus = oi;
+        renderSettingsFlyoutFocusOnly();
+        selectSettingsFlyoutOption(oi);
       };
     });
-    const back = el.settingsSubEl.querySelector('.sub-back');
-    if (back) back.onclick = (ev) => { ev.stopPropagation(); closeSettingsSub(); };
-    const fnode = el.settingsSubEl.querySelector('.sub-item.focused');
+    if (el.settingsFlyout.scrollTop) el.settingsFlyout.scrollTop = 0;
+    const fnode = el.settingsFlyout.querySelector('.sub-item.focused');
     if (fnode && fnode.scrollIntoView) fnode.scrollIntoView({ block: 'nearest' });
-    positionSettingsMenu();
+    positionSettingsFlyout();
   }
 
-  function renderSettingsSubFocusOnly() {
-    if (!S.settingsSub) return;
-    el.settingsSubEl.querySelectorAll('.sub-item').forEach((n) => {
-      n.classList.toggle('focused', Number(n.dataset.oi) === S.settingsSub.focus);
+  function renderSettingsFlyoutFocusOnly() {
+    if (!S.settingsFlyout) return;
+    el.settingsFlyout.querySelectorAll('.sub-item').forEach((n) => {
+      n.classList.toggle('focused', Number(n.dataset.oi) === S.settingsFlyout.focus);
     });
   }
 
-  async function selectSettingsOption(oi) {
-    const it = currentSettingsSub();
+  async function selectSettingsFlyoutOption(oi) {
+    const it = currentSettingsFlyout();
     if (!it) return;
     const op = it.options[oi];
     if (!op) return;
     const idx = settingsFocusables.indexOf(it);
-    S.settingsSub = null;
-    el.settingsSubEl.classList.add('hidden');
-    el.settingsList.classList.remove('hidden');
+    closeSettingsFlyout();
     if (idx >= 0) S.settingsFocus = idx;
     try { await it.set(op.value); } catch (_) { /* ignore */ }
-    if (!S.settingsSub) renderSettings();
+    if (S.activePanel === 'settings') renderSettings();
   }
 
   function activateSetting(i) {
     const it = settingsFocusables[i];
     if (!it) return;
-    if (it.kind === 'choice') openSettingsSub(it);
-    else if (it.kind === 'cycle') it.set(it.next());
+    if (it.kind === 'choice') {
+      const row = el.settingsList.querySelector(`.set-item[data-fi="${i}"]`);
+      openSettingsFlyout(it, row);
+    } else if (it.kind === 'cycle') it.set(it.next());
     else if (it.kind === 'action') it.act();
     else if (it.kind === 'slider') { /* 滑块用左右键 */ }
   }
@@ -1593,6 +1650,7 @@
 
   // ───────────────────────────── 关于本机 ─────────────────────────────
   async function openAbout() {
+    closeSettingsFlyout();
     let d;
     try { d = await mp.app.getAbout(); } catch (e) { toast('读取设备信息失败'); return; }
     S.aboutData = d;
@@ -1611,6 +1669,7 @@
   // ───────────────────────────── 服务器地址编辑 ─────────────────────────────
   let serverDialogFromAuth = false;
   function openServerDialog(fromAuth) {
+    closeSettingsFlyout();
     serverDialogFromAuth = !!fromAuth;
     el.serverInput.value = (S.serverUrls && S.serverUrls.length ? S.serverUrls : [S.serverUrl]).join('\n');
     el.serverLocation.value = '';
@@ -1649,6 +1708,7 @@
   // ───────────────────────────── 退出确认 ─────────────────────────────
   function openExitDialog() {
     if (S.authVisible) return;
+    closeSettingsFlyout();
     closeAllPanels();
     S.activePanel = 'exit'; S.exitFocus = 0;
     el.exitDialog.classList.remove('hidden');
@@ -1791,6 +1851,14 @@
       if (S.pipMode) { toast('迷你小窗：点击右下角“退出小窗”或按 Esc 恢复窗口', 2400); return; }
       toggleSettings(e.clientX, e.clientY);
     });
+
+    // 设置选项浮层：鼠标移入浮层保持展开，离开浮层或设置面板 220ms 后自动收起（留出横向移过去的路径时间）
+    if (el.settingsFlyout) {
+      el.settingsFlyout.addEventListener('mouseenter', () => { clearTimeout(S.settingsFlyoutCloseTimer); });
+      el.settingsFlyout.addEventListener('mouseleave', () => { scheduleSettingsFlyoutClose(); });
+    }
+    el.settingsMenu.addEventListener('mouseenter', () => { clearTimeout(S.settingsFlyoutCloseTimer); });
+    el.settingsMenu.addEventListener('mouseleave', () => { scheduleSettingsFlyoutClose(); });
 
     // 迷你小窗的“退出小窗”按钮
     if (el.pipExit) {
@@ -2001,23 +2069,23 @@
     if (S.activePanel === 'settings') {
       const ae = document.activeElement;
       if (ae && ae.tagName === 'INPUT' && ae.type === 'range') return; // 让滑块原生响应左右键
-      // 下一级选项列表：↑↓ 选、Enter/Space 确认、←/Esc 返回上一级
-      if (S.settingsSub) {
-        const subIt = currentSettingsSub();
-        if (!subIt) { renderSettings(); return; }
-        const nOpt = subIt.options.length;
+      // 侧边选项浮层打开时：↑↓ 选、Enter/Space 确认、←/Esc 返回主列表
+      if (S.settingsFlyout) {
+        const fIt = currentSettingsFlyout();
+        if (!fIt) { closeSettingsFlyout(); return; }
+        const nOpt = fIt.options.length;
         if (key === 'ArrowUp' || key === 'ArrowDown') {
           e.preventDefault();
           const d = key === 'ArrowUp' ? -1 : 1;
-          S.settingsSub.focus = (S.settingsSub.focus + d + nOpt) % nOpt;
-          renderSettingsSubFocusOnly();
-          const node = el.settingsSubEl.querySelector('.sub-item.focused');
+          S.settingsFlyout.focus = (S.settingsFlyout.focus + d + nOpt) % nOpt;
+          renderSettingsFlyoutFocusOnly();
+          const node = el.settingsFlyout.querySelector('.sub-item.focused');
           if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
         } else if (key === 'Enter' || key === ' ') {
           e.preventDefault();
-          if (!e.repeat) selectSettingsOption(S.settingsSub.focus);
+          if (!e.repeat) selectSettingsFlyoutOption(S.settingsFlyout.focus);
         } else if (key === 'ArrowLeft' || key === 'Escape' || key === 'Backspace') {
-          e.preventDefault(); closeSettingsSub();
+          e.preventDefault(); closeSettingsFlyout();
         } else if (key === 'ArrowRight') {
           e.preventDefault(); // 已在最下一级，→ 不再深入
         }
@@ -2039,7 +2107,10 @@
         e.preventDefault();
         const it = settingsFocusables[S.settingsFocus];
         if (it && it.kind === 'slider') adjustSlider(S.settingsFocus, 1);
-        else if (it && it.kind === 'choice') openSettingsSub(it);
+        else if (it && it.kind === 'choice') {
+          const row = el.settingsList.querySelector(`.set-item[data-fi="${S.settingsFocus}"]`);
+          openSettingsFlyout(it, row);
+        }
       } else if (key === 'Enter' || key === ' ') {
         e.preventDefault();
         if (!e.repeat) activateSetting(S.settingsFocus);

@@ -307,6 +307,25 @@ html, body {
 .sub-item.current { color: #fff; font-weight: 600; }
 .sub-item.focused { background: rgba(255, 255, 255, 0.12); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
 
+/* 多选项的侧边选项浮层：悬停/点击设置条目时贴着设置面板左/右侧弹出 */
+.settings-flyout {
+  position: fixed; z-index: 88; min-width: 188px; max-width: 256px;
+  max-height: calc(100vh - 24px); overflow-y: auto;
+  padding: 4px 6px 6px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  border-radius: 14px;
+  box-shadow: var(--glass-shadow), var(--glass-highlight);
+  animation: panelIn .14s cubic-bezier(.2, .8, .2, 1);
+}
+.settings-flyout.hidden { display: none; }
+.settings-flyout::-webkit-scrollbar { width: 6px; }
+.settings-flyout::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 3px; }
+.settings-flyout .sub-head { padding: 4px 10px 7px; margin-bottom: 2px; }
+.settings-flyout .sub-list { overflow: visible; padding: 0; }
+.settings-flyout .sub-item { min-height: 34px; padding: 5px 10px; font-size: 14.5px; }
+
+
 .settings-hint { opacity: .8; }
 
 /* ───────────── 模态框 ───────────── */
