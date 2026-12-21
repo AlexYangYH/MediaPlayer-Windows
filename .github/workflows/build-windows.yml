@@ -1,20 +1,27 @@
-name: Build Windows x64
+name: Build & Release Windows x64
 
 on:
   push:
     branches: [ main, master ]
-    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -23,6 +30,34 @@ jobs:
 
       - name: Install goversioninfo
         run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+
+      # 计算下一个版本号：取「现有 Release 标签」和「git 标签」里最大的 vX.Y.Z，补丁位 +1
+      # 例如已有 v1.0.0 → 本次构建 v1.0.1 → 已有 v1.0.1 → v1.0.2 …
+      - name: Compute next version
+        id: ver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vers = @()
+          try {
+            $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100" -Headers @{ 'User-Agent'='mp-build'; 'Authorization'="Bearer $env:GH_TOKEN" }
+            foreach ($r in $rel) { if ($r.tag_name -match '^v?(\d+)\.(\d+)\.(\d+)$') { $vers += $r.tag_name } }
+          } catch { Write-Host "list releases failed: $_" }
+          foreach ($t in (git tag)) { if ($t -match '^v?\d+\.\d+\.\d+$') { $vers += $t } }
+          if ($vers.Count -eq 0) { $vers = @('v1.0.0') }
+          $max = $vers | ForEach-Object { [version]($_.TrimStart('v')) } | Sort-Object -Descending | Select-Object -First 1
+          $next = "{0}.{1}.{2}" -f $max.Major, $max.Minor, ($max.Build + 1)
+          Write-Host "Latest: $max  ->  Next: v$next"
+          "version=$next" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=v$next"   | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Bump version in source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/bump_version.py ${{ steps.ver.outputs.version }}
+          if ($LASTEXITCODE -ne 0) { throw "bump_version failed: $LASTEXITCODE" }
+          git diff --stat
 
       - name: Download mpv.exe (zhongfly/mpv-winbuild latest, x86_64)
         shell: pwsh
@@ -72,7 +107,7 @@ jobs:
           if (Test-Path ..\mediaplayer-windows\LICENSE) { Copy-Item ..\mediaplayer-windows\LICENSE build\MediaPlayer\LICENSE -Force }
           Get-ChildItem build\MediaPlayer -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize
 
-          # 4) 打包 zip（python 标准库，deflate 最大压缩）
+          # 4) 打包 zip
           python scripts/make_zip.py
           if ($LASTEXITCODE -ne 0) { throw "make_zip failed: $LASTEXITCODE" }
 
@@ -82,9 +117,28 @@ jobs:
           name: MediaPlayer-windows-x64
           path: dist/MediaPlayer.zip
 
-      - name: Attach MediaPlayer.zip to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/MediaPlayer.zip
-          generate_release_notes: true
+      # 构建成功后：提交版本号变更 → 打标签 vX.Y.Z → 创建 GitHub Release 并附上 MediaPlayer.zip
+      - name: Commit version bump, tag and publish Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config.go versioninfo.json scripts/build-win.sh web/host.js
+          git commit -m "chore: release $tag [skip ci]" -m "MediaPlayer for Windows x64 $ver (built by GitHub Actions)"
+          git push origin "HEAD:${{ github.ref_name }}"
+          git tag $tag
+          git push origin $tag
+          $notes = @"
+          MediaPlayer for Windows 10/11 (x64) $ver，由 GitHub Actions 自动构建。
+
+          - 下载 `MediaPlayer.zip`，解压得到 `MediaPlayer` 文件夹，双击 `MediaPlayer.exe` 使用（便携版，含 mpv 播放核心）
+          - 版本号每次构建自动在补丁位 +1
+          "@
+          gh release create $tag dist/MediaPlayer.zip --title "MediaPlayer $tag" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed: $LASTEXITCODE" }
+          Write-Host "Released $tag"
+        env:
+          GH_TOKEN: ${{ github.token }}
