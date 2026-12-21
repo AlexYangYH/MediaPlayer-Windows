@@ -1,0 +1,2087 @@
+'use strict';
+/**
+ * MediaPlayer Windows 客户端 —— 渲染进程
+ * 键位（r6 精简：只保留以下按键）：
+ *   空格       显示信息栏（VOD 时暂停/播放）
+ *   ↑ / ↓      上一个/下一个频道（设置里可反转）
+ *   ←          节目单：未打开时打开（屏幕右侧）；节目单显示时 ← 无动作；VOD 且信息栏显示时倒退
+ *   →          弹出频道列表（焦点在分组列表）；分组 → 进频道列；频道列 → 无动作
+ *               ← 频道列返回分组列表；分组列表再按 ← 收起频道列表
+ *               节目单显示时 → 退出节目单
+ *   鼠标左键   单击视频区域显示信息栏；VOD 时切换暂停
+ *   鼠标右键   单击弹出/收起设置菜单
+ *   F11 / 双击 切换全屏；全屏时 Esc 退出全屏
+ *   面板内      ↑↓ 选择 · 回车/空格 确认 · ← 返回/关闭 · Esc 关闭
+ */
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  // ───────────────────────────── 元素引用 ─────────────────────────────
+  const el = {
+    videoLayer: $('videoLayer'), video: $('video'), videoPlaceholder: $('videoPlaceholder'),
+    globalProgress: $('globalProgress'), globalProgressFill: $('globalProgressFill'),
+    buffering: $('buffering'), bufferingText: $('bufferingText'),
+    channelInput: $('channelInput'), channelInputText: $('channelInputText'),
+    edgeLeft: $('edgeLeft'), edgeRight: $('edgeRight'), btnOsdChannels: $('btnOsdChannels'), btnOsdEpg: $('btnOsdEpg'), btnOsdLive: $('btnOsdLive'),
+    announcementBar: $('announcementBar'), announcementText: $('announcementText'),
+    timeOverlay: $('timeOverlay'), timeDate: $('timeDate'), timeClock: $('timeClock'),
+    osd: $('osd'), osdNum: $('osdNum'), osdLogo: $('osdLogo'), osdName: $('osdName'),
+    osdLineInfo: $('osdLineInfo'), osdInfo: $('osdInfo'), osdEpg: $('osdEpg'), osdNextEpg: $('osdNextEpg'),
+    osdProgress: $('osdProgress'), osdProgressFill: $('osdProgressFill'),
+    vodControl: $('vodControl'), btnVodPlay: $('btnVodPlay'), vodCur: $('vodCur'), vodSeek: $('vodSeek'), vodTotal: $('vodTotal'),
+    btnAudio: $('btnAudio'), btnSubtitle: $('btnSubtitle'),
+    zappingMenu: $('zappingMenu'), groupList: $('groupList'), channelList: $('channelList'),
+    epgMenu: $('epgMenu'), epgList: $('epgList'), epgEmpty: $('epgEmpty'), epgLoading: $('epgLoading'),
+    settingsMenu: $('settingsMenu'), settingsList: $('settingsList'), settingsVersion: $('settingsVersion'),
+    lineMenu: $('lineMenu'), lineMenuTitle: $('lineMenuTitle'), lineList: $('lineList'),
+    trackMenu: $('trackMenu'), trackMenuTitle: $('trackMenuTitle'), trackList: $('trackList'),
+    exitDialog: $('exitDialog'), aboutDialog: $('aboutDialog'), aboutList: $('aboutList'),
+    serverDialog: $('serverDialog'), serverInput: $('serverInput'), serverLocation: $('serverLocation'),
+    serverError: $('serverError'), serverCancel: $('serverCancel'), serverSave: $('serverSave'),
+    splash: $('splash'), splashImg: $('splashImg'), splashVideo: $('splashVideo'), splashSkip: $('splashSkip'), splashSkipSec: $('splashSkipSec'),
+    authScreen: $('authScreen'), authStatus: $('authStatus'), authSpinner: $('authSpinner'),
+    authQrCard: $('authQrCard'), authQrImg: $('authQrImg'), authQrUrl: $('authQrUrl'),
+    authVersion: $('authVersion'), authDirectBtn: $('authDirectBtn'), authRetryBtn: $('authRetryBtn'),
+    toast: $('toast'), pipExit: $('pipExit')
+  };
+
+  // ───────────────────────────── 常量 ─────────────────────────────
+  const SCALE_ORDER = [0, 5, 1, 4, 3, 2];
+  const SCALE_NAMES = { 0: '原始比例', 5: '铺满全屏', 1: '强制16:9', 4: '强制16:10', 3: '强制4:3', 2: '放大裁剪' };
+  const DECODER_NAMES = ['自动识别', '强制硬解', '强制软解'];
+  const CORE_NAMES = ['自动选择', 'GPU Next', 'GPU'];
+  const TIME_NAMES = ['隐藏', '常显', '整点', '半点'];
+  const PROGRESS_NAMES = ['关闭', '顶部', '底部'];
+  const ONOFF = ['关闭', '开启'];
+  const QQ_GROUP_URL = 'https://qm.qq.com/q/L2eqy7gkoM';
+  const OSD_HIDE_MS = 5000;
+  const ZAP_HIDE_MS = 15000;
+  const PANEL_MOUSE_HIDE_MS = 2000; // 纯鼠标：鼠标离开面板后 2 秒自动收起
+  const WHEEL_STEP = 40;            // 滚轮累计阈值（鼠标一格约 100~120，触控板为小步长累积）
+  const MAX_AUTO_SKIPS = 5;
+
+  // ───────────────────────────── 状态 ─────────────────────────────
+  const S = {
+    version: '', prefs: {}, deviceId: '', hostname: '', mainStarted: false,
+    authVisible: true, authState: null, authData: null, qr: { url: '', dataUrl: '' },
+    serverUrl: '', serverUrls: [], serverName: '', planName: '', expiresAt: '', clientId: 0,
+    groups: [], groupChannels: new Map(), channels: [], filtered: [],
+    currentGroupId: 0, currentIndex: -1, currentChannelId: -1, currentLineIndex: 0, currentMem: null,
+    isVod: false, catchup: null, coreRetryLevel: 0, skipCount: 0, playGen: 0,
+    osdVisible: false, osdInfoText: '', osdTimer: null, connectTimer: null, autoSkipTimer: null,
+    epgCache: new Map(), epgList: [], currentEpgPrograms: [], epgLoading: false, epgChannelId: -1,
+    activePanel: null,
+    zFocus: 'channels', zGroupIndex: 0, zChannelIndex: 0, zGroupTimer: null, zHideTimer: null,
+    epgFocus: 0, settingsFocus: 0, lineFocus: 0, trackFocus: 0, trackType: 'audio', exitFocus: 0,
+    settingsItems: [], aboutData: null,
+    vodSeeking: false, vodCur: 0, vodDur: 0, seekHold: null, seekTimer: null,
+    splashShown: false, splashResolve: null,
+    channelInputBuf: '', channelInputTimer: null,
+    announcement: '', announcementInterval: 0, marqueeRunning: false, marqueeTimer: null, marqueeHideTimer: null,
+    tickTimer: null, playStartTs: 0, pendingLastChannelId: -1, userSwitched: false,
+    okDownTime: 0, okLongFired: false, okTimer: null, toastTimer: null,
+    retryAction: null, // 认证页"立即重试"行为
+    paused: false, replayTimer: null,
+    stopped: false, // 空格键“停止播放”后的状态（再按一次恢复播放）
+    pipMode: false, // 迷你小窗模式
+    panelHideTimer: null, // 鼠标离开面板后的自动收起定时器
+    wheelAccum: 0, wheelTimer: null // 鼠标滚轮累计/防抖
+  };
+
+  // ───────────────────────────── 工具函数 ─────────────────────────────
+  function pad3(n) { return String(n).padStart(3, '0'); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function formatHMS(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  function parseLocalTime(str) {
+    // 与 Android 端一致：按本地时间解析 "yyyy-MM-dd'T'HH:mm:ss"（忽略末尾 Z）
+    if (!str) return null;
+    const clean = String(str).trim().replace(/Z$/i, '').replace(/\+.*$/, '');
+    const d = new Date(clean);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  function hhmm(str) {
+    const d = parseLocalTime(str);
+    if (!d) return String(str || '').slice(11, 16) || String(str || '');
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+  function toast(msg, ms = 2400) {
+    el.toast.textContent = msg;
+    el.toast.classList.remove('hidden');
+    clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(() => el.toast.classList.add('hidden'), ms);
+  }
+  function log(...args) { try { console.log('[MP]', ...args); } catch (_) { /* ignore */ } }
+
+  async function api(pathName, opts) {
+    const r = await mp.api(pathName, opts || {});
+    if (!r || !r.ok) {
+      const err = new Error((r && (r.error || `HTTP ${r.status}`)) || 'network error');
+      err.status = r && r.status; err.response = r;
+      throw err;
+    }
+    return r.json || {};
+  }
+
+  async function setPref(key, value) {
+    S.prefs[key] = value;
+    applyPrefs();
+    try { await mp.prefsSet(key, value); } catch (e) { log('prefsSet failed', e); }
+  }
+
+  function currentChannel() { return S.channels[S.currentIndex] || null; }
+  function getLines(ch) {
+    if (!ch) return [];
+    if (Array.isArray(ch.lines) && ch.lines.length) return ch.lines;
+    if (ch.stream_url) {
+      return [{
+        stream_url: ch.stream_url, stream_type: ch.stream_type || 'hls', content_type: '',
+        user_agent: ch.user_agent || '', custom_headers: ch.custom_headers || '',
+        support_catchup: !!ch.support_catchup, catchup_days: ch.catchup_days || 0
+      }];
+    }
+    return [];
+  }
+  function absUrl(u) {
+    const s = String(u || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    const base = S.serverUrl.replace(/\/+$/, '');
+    return s.startsWith('/') ? base + s : `${base}/${s}`;
+  }
+
+  // 动态 EPG 进度（对齐 Channel.getDynamicEpgPercent）
+  function dynamicPercent(ch) {
+    if (!ch) return 0;
+    const currentEpg = ch.current_epg || '';
+    if (!currentEpg) return ch.epg_percent || 0;
+    try {
+      const timeRange = currentEpg.split(' ')[0];
+      const times = timeRange.split('-');
+      if (times.length === 2) {
+        const sp = times[0].split(':'), ep = times[1].split(':');
+        if (sp.length === 2 && ep.length === 2) {
+          const startMin = parseInt(sp[0], 10) * 60 + parseInt(sp[1], 10);
+          const endMin = parseInt(ep[0], 10) * 60 + parseInt(ep[1], 10);
+          const now = new Date();
+          const curMin = now.getHours() * 60 + now.getMinutes();
+          const cross = endMin < startMin;
+          const total = cross ? (1440 - startMin) + endMin : endMin - startMin;
+          let elapsed;
+          if (cross) elapsed = curMin < startMin ? (1440 - startMin) + curMin : curMin - startMin;
+          else elapsed = curMin - startMin;
+          if (elapsed >= 0 && elapsed <= total) {
+            if (total === 0) return 100;
+            return clamp(Math.trunc((elapsed / total) * 100), 0, 100);
+          }
+          return elapsed > total ? 100 : 0;
+        }
+      }
+    } catch (_) { /* ignore */ }
+    return ch.epg_percent || 0;
+  }
+
+  // ───────────────────────────── 媒体引擎 ─────────────────────────────
+  const engine = new MediaEngine(null, {
+    onPlaying: onEnginePlaying,
+    onBuffering: (on) => { if (on) showBuffering(S.osdInfoText && S.osdInfoText.startsWith('连接中') ? S.osdInfoText : '缓冲中...'); else hideBuffering(); },
+    onError: (kind, detail) => onEngineError(kind, detail),
+    onEnded: onEngineEnded,
+    onTime: onTimeUpdate,
+    onMeta: onMeta,
+    onTracksChanged: () => updateTrackButtons(),
+    onQuality: (info) => { if (!isSeekable()) { S.osdInfoText = info; updateOsdInfo(); } },
+    onPause: (paused) => { S.paused = !!paused; if (isSeekable()) updateVodInfo(); }
+  });
+
+  // ───────────────────────────── 启动 ─────────────────────────────
+  async function boot() {
+    const b = await mp.bootstrap();
+    S.version = b.version; S.prefs = b.prefs || {}; S.deviceId = b.deviceId;
+    S.serverUrl = b.serverUrl; S.serverUrls = b.serverUrls || []; S.serverName = b.serverName || '';
+    S.planName = b.planName || ''; S.expiresAt = b.expiresAt || ''; S.hostname = b.hostname || '';
+    S.pendingLastChannelId = b.lastChannelId; S.lastGroupId = b.lastGroupId;
+    el.authVersion.textContent = b.version;
+    el.settingsVersion.textContent = 'v' + b.version;
+
+    applyPrefs();
+    bindUiEvents();
+    mp.auth.onState(onAuthState);
+    mp.auth.onServerChanged((s) => {
+      S.serverUrl = s.serverUrl; S.serverUrls = s.serverUrls || [];
+      S.epgCache.clear();
+    });
+    mp.win.onFullscreen((fs) => {
+      document.body.classList.toggle('is-fullscreen', !!fs);
+    });
+    if (mp.win.onPip) mp.win.onPip((on) => setPipUi(on));
+
+    startTicker();
+    onAuthState(b.auth || { type: 'waiting', message: '正在连接服务器...', showQr: true });
+  }
+
+  // ───────────────────────────── 认证界面 ─────────────────────────────
+  async function onAuthState(state) {
+    if (!state) return;
+    S.authState = state;
+    if (state.type === 'success') {
+      S.authData = state.data;
+      S.clientId = state.data.clientId || 0;
+      hideAuthScreen();
+      await startMain(state.data);
+      return;
+    }
+    showAuthScreen(state);
+  }
+
+  function showAuthScreen(state) {
+    S.authVisible = true; S.mainStarted = false;
+    stopPlaybackAndTimers();
+    closeAllPanels();
+    hideOsd(); hideBuffering();
+    el.splash.classList.add('hidden');
+    el.authScreen.classList.remove('hidden');
+    const needSpinner = ['waiting', 'pending', 'maintenance', 'reconnect', 'all_failed'].includes(state.type);
+    el.authSpinner.classList.toggle('hidden', !needSpinner);
+    el.authStatus.textContent = state.message || '';
+    el.authStatus.style.color = (state.type === 'rejected' || state.type === 'banned') ? '#FF8A8A' : '';
+    S.retryAction = state.type; // waiting/pending: 立即重试 = 重启认证流程
+    const showQr = !!state.showQr;
+    el.authQrCard.classList.toggle('hidden', !showQr);
+    el.authDirectBtn.classList.toggle('hidden', state.type === 'pending');
+    if (showQr) refreshQr();
+  }
+
+  function hideAuthScreen() {
+    S.authVisible = false;
+    el.authScreen.classList.add('hidden');
+  }
+
+  async function refreshQr() {
+    try {
+      const q = await mp.auth.qr();
+      if (q && q.dataUrl) {
+        S.qr = q;
+        el.authQrImg.src = q.dataUrl;
+        el.authQrUrl.textContent = q.url;
+      }
+    } catch (e) { log('qr failed', e); }
+  }
+
+  // ───────────────────────────── 主界面启动 / 数据加载 ─────────────────────────────
+  async function startMain(data) {
+    if (S.mainStarted) stopPlaybackAndTimers();
+    S.mainStarted = true;
+    S.groups = []; S.groupChannels.clear(); S.channels = []; S.filtered = [];
+    S.currentIndex = -1; S.currentChannelId = -1; S.currentLineIndex = 0; S.currentMem = null;
+    S.currentEpgPrograms = []; S.epgList = []; S.epgCache.clear();
+    S.catchup = null; S.coreRetryLevel = 0; S.skipCount = 0;
+    S.userSwitched = false;
+
+    // 公告
+    S.announcement = (data.announcement || '').trim();
+    S.announcementInterval = data.announcementInterval || 0;
+    clearTimeout(S.marqueeTimer); clearTimeout(S.marqueeHideTimer);
+    el.announcementBar.classList.add('hidden'); S.marqueeRunning = false;
+
+    await showSplashIfNeeded(data);
+
+    triggerMarquee();
+    await loadData();
+  }
+
+  function stopPlaybackAndTimers() {
+    S.playGen++;
+    clearTimeout(S.connectTimer); clearTimeout(S.autoSkipTimer);
+    stopSeek();
+    reportHistory();
+    engine.stop();
+    clearTimeout(S.marqueeTimer); clearTimeout(S.marqueeHideTimer);
+    clearTimeout(S.channelInputTimer); el.channelInput.classList.add('hidden');
+    S.catchup = null; S.isVod = false;
+  }
+
+  function showSplashIfNeeded(data) {
+    if (!data.startupMediaEnabled || !data.startupMedia || S.splashShown) return Promise.resolve();
+    S.splashShown = true;
+    const url = absUrl(data.startupMedia);
+    const type = String(data.startupMediaType || 'image').toLowerCase();
+    const duration = Math.max(1, Number(data.startupDuration) || 5);
+    const skipAfter = Math.max(0, Number(data.startupSkipAfter) || 0);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return; done = true;
+        clearTimeout(timer); clearTimeout(skipTimer); clearInterval(tick);
+        try { el.splashVideo.pause(); el.splashVideo.removeAttribute('src'); el.splashVideo.load(); } catch (_) { /* ignore */ }
+        el.splash.classList.add('hidden');
+        el.splashImg.classList.add('hidden'); el.splashVideo.classList.add('hidden'); el.splashSkip.classList.add('hidden');
+        resolve();
+      };
+      el.splash.classList.remove('hidden');
+      el.splashSkip.classList.add('hidden');
+      const isVideo = type === 'video' || (type === 'auto' && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(url));
+      if (isVideo) {
+        el.splashVideo.classList.remove('hidden'); el.splashImg.classList.add('hidden');
+        el.splashVideo.src = url; el.splashVideo.play().catch(() => {});
+      } else {
+        el.splashImg.classList.remove('hidden'); el.splashVideo.classList.add('hidden');
+        el.splashImg.src = url;
+      }
+      el.splashSkip.onclick = finish;
+      const timer = setTimeout(finish, duration * 1000);
+      let skipTimer = null, tick = null;
+      if (skipAfter > 0 && skipAfter < duration) {
+        skipTimer = setTimeout(() => { el.splashSkip.classList.remove('hidden'); }, skipAfter * 1000);
+      }
+    });
+  }
+
+  async function loadData() {
+    let groupsResp;
+    try {
+      groupsResp = await api('groups');
+    } catch (e) {
+      log('load groups failed', e);
+      toast('频道分组加载失败，3 秒后重试...', 2500);
+      setTimeout(() => { if (S.mainStarted && !S.authVisible) loadData(); }, 3000);
+      return;
+    }
+    const realGroups = (groupsResp.data || []).map(g => ({ ...g }));
+    S.groups = [{ id: 0, name: '全部' }, ...realGroups];
+
+    if (!realGroups.length) {
+      renderZappingIfOpen();
+      el.videoPlaceholder.classList.add('show');
+      showBuffering('暂无可用频道');
+      return;
+    }
+
+    let priority = realGroups.find(g => g.id === S.lastGroupId) || realGroups[0];
+    let firstList = [];
+    try { firstList = await fetchGroupChannels(priority.id); } catch (e) { log('fetch first group failed', e); }
+
+    // 如果上次观看的频道在其他分组，优先加载那个分组
+    if (S.pendingLastChannelId >= 0 && !firstList.some(c => c.id === S.pendingLastChannelId)) {
+      const others = realGroups.filter(g => g.id !== priority.id);
+      const results = await Promise.allSettled(others.map(async (g) => ({ id: g.id, list: await fetchGroupChannels(g.id) })));
+      for (const r of results) {
+        if (r.status === 'fulfilled') S.groupChannels.set(r.value.id, r.value.list);
+      }
+      if (results.some(r => r.status === 'fulfilled' && r.value.list.some(c => c.id === S.pendingLastChannelId))) {
+        S.groupChannels.set(priority.id, firstList);
+        rebuildChannels();
+        const idx = S.channels.findIndex(c => c.id === S.pendingLastChannelId);
+        if (idx >= 0) { S.currentGroupId = S.channels[idx].group_id || 0; refilter(); await playChannel(idx); return; }
+      }
+    }
+
+    S.groupChannels.set(priority.id, firstList);
+    rebuildChannels();
+    S.currentGroupId = priority.id;
+    refilter();
+
+    if (S.channels.length) {
+      let target = S.pendingLastChannelId >= 0 ? S.channels.findIndex(c => c.id === S.pendingLastChannelId) : -1;
+      if (target < 0) target = 0;
+      await playChannel(target);
+    } else {
+      el.videoPlaceholder.classList.add('show');
+      showBuffering('暂无可用频道');
+    }
+
+    // 后台加载其余分组
+    const rest = realGroups.filter(g => g.id !== priority.id && !S.groupChannels.has(g.id));
+    if (!rest.length) return;
+    const results = await Promise.allSettled(rest.map(async (g) => ({ id: g.id, list: await fetchGroupChannels(g.id) })));
+    let any = false;
+    for (const r of results) {
+      if (r.status === 'fulfilled') { S.groupChannels.set(r.value.id, r.value.list); any = true; }
+    }
+    if (!any || !S.mainStarted) return;
+    rebuildChannels();
+    if (!S.userSwitched && S.pendingLastChannelId >= 0 && S.currentChannelId !== S.pendingLastChannelId) {
+      const idx = S.channels.findIndex(c => c.id === S.pendingLastChannelId);
+      if (idx >= 0) {
+        S.currentGroupId = S.channels[idx].group_id || 0; refilter();
+        playChannel(idx);
+        return;
+      }
+    }
+    S.pendingLastChannelId = -1;
+    renderZappingIfOpen();
+  }
+
+  async function fetchGroupChannels(groupId) {
+    const all = []; let page = 1; const size = 500;
+    for (;;) {
+      const json = await api(`channels?group_id=${groupId}&page=${page}&page_size=${size}`);
+      if (json.code !== 0) break;
+      const d = json.data || {};
+      const items = d.items || [];
+      for (const it of items) all.push({ ...it, lines: Array.isArray(it.lines) ? it.lines : [], globalIndex: 0 });
+      const total = d.total || 0;
+      if (!items.length || all.length >= total || page >= 30) break;
+      page++;
+    }
+    return all;
+  }
+
+  function rebuildChannels() {
+    const arr = [];
+    for (const g of S.groups) {
+      if (g.id === 0) continue;
+      const list = S.groupChannels.get(g.id);
+      if (list && list.length) for (const c of list) arr.push(c);
+    }
+    arr.forEach((c, i) => { c.globalIndex = i; });
+    S.channels = arr;
+    const curId = S.currentChannelId;
+    if (curId >= 0) {
+      const ni = S.channels.findIndex(c => c.id === curId);
+      if (ni >= 0) S.currentIndex = ni;
+    }
+    refilter();
+  }
+
+  function refilter() {
+    S.filtered = S.currentGroupId === 0 ? S.channels.slice() : S.channels.filter(c => (c.group_id || 0) === S.currentGroupId);
+  }
+
+  // ───────────────────────────── 播放控制 ─────────────────────────────
+  async function playChannel(idx, { autoSkip = false } = {}) {
+    if (S.authVisible) return;
+    if (idx < 0 || idx >= S.channels.length) return;
+    const ch = S.channels[idx];
+    if (!autoSkip) S.skipCount = 0;
+    if (!autoSkip) { S.userSwitched = true; S.pendingLastChannelId = -1; }
+    closeAllPanels();
+    reportHistory();
+    clearTimeout(S.autoSkipTimer);
+    clearTimeout(S.connectTimer);
+    S.playGen++;
+    S.catchup = null;
+    S.coreRetryLevel = 0;
+    S.isVod = false;
+    S.currentChannelId = ch.id;
+    S.currentIndex = idx;
+    S.currentEpgPrograms = [];
+    S.epgList = []; S.epgChannelId = ch.id;
+
+    const lines = getLines(ch);
+    let mem = null;
+    try { mem = await mp.memory.get(ch.id); } catch (_) { /* ignore */ }
+    if (S.currentIndex !== idx || S.currentChannelId !== ch.id) return;
+    S.currentMem = mem || {};
+    S.currentLineIndex = (mem && typeof mem.lineIndex === 'number' && mem.lineIndex >= 0 && mem.lineIndex < lines.length) ? mem.lineIndex : 0;
+
+    try { await mp.setLast(ch.id, ch.group_id || 0); } catch (_) { /* ignore */ }
+
+    updateOsdBase();
+    showOsd();
+    maybeTriggerMarquee();
+    await playCurrentLine();
+  }
+
+  function effectiveDecoder(ch) {
+    const mem = S.currentMem || {};
+    const independent = mem.decoderMode != null && mem.playerCore != null;
+    return independent ? mem.decoderMode : (S.prefs.decoder_mode || 0);
+  }
+  function effectiveCore(ch) {
+    const mem = S.currentMem || {};
+    const independent = mem.decoderMode != null && mem.playerCore != null;
+    let core = independent ? mem.playerCore : (S.prefs.player_core || 0);
+    // 自动模式下，内核重试等级：1 -> 切换 GPU 渲染；2 -> 软件解码（见 playCurrentLine）
+    if (core === 0 && S.coreRetryLevel > 0) core = 2;
+    return core;
+  }
+
+  function buildResolvedStream(ch, line) {
+    let url; let isDirect = false; let streamType = String(line.stream_type || '').toLowerCase();
+    if (S.catchup) {
+      return { url: `${S.serverUrl.replace(/\/+$/, '')}/api/v1/stream/catchup/${ch.id}?start=${S.catchup.startUnix}&end=${S.catchup.endUnix}`, isDirect: false, streamType: 'hls', isVod: false };
+    }
+    const raw = String(line.stream_url || '').trim();
+    if (/^https?:\/\//i.test(raw)) { url = raw; isDirect = true; }
+    else if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^https?:/i.test(raw)) { url = raw; isDirect = true; }
+    else { url = absUrl(raw); }
+    const ct = String(line.content_type || '').toLowerCase();
+    const path = raw.split('?')[0].toLowerCase();
+    const isVod = ct === 'vod' || (isDirect && /\.(mp4|webm|mov|mkv|m4v)$/i.test(path) && !['hls', 'm3u8', 'ts', 'flv'].includes(streamType));
+    return { url, isDirect, streamType, isVod };
+  }
+
+  async function playCurrentLine() {
+    const ch = currentChannel();
+    if (!ch || S.authVisible) return;
+    const lines = getLines(ch);
+    const gen = ++S.playGen;
+    clearTimeout(S.connectTimer);
+    clearTimeout(S.autoSkipTimer);
+
+    if (!lines.length) { S.osdInfoText = '该频道暂无可用线路'; showOsd(); handlePlaybackError(); return; }
+    if (S.currentLineIndex >= lines.length) S.currentLineIndex = 0;
+    const line = lines[S.currentLineIndex];
+    const resolved = buildResolvedStream(ch, line);
+
+    const connText = lines.length > 1 ? `连接中... (线路 ${S.currentLineIndex + 1}/${lines.length})` : '连接中...';
+    if (!S.catchup) S.osdInfoText = connText;
+    else S.osdInfoText = `回看: ${S.catchup.title}`;
+    updateOsdBase();
+    if (gen !== S.playGen) return;
+
+    S.stopped = false;
+    S.isVod = !!resolved.isVod;
+    S.paused = false;
+    S.vodDur = 0; S.vodCur = 0;
+    applyVodMode();
+    el.videoPlaceholder.classList.remove('show');
+    showBuffering(connText);
+    loadEpgForChannel(ch, true);
+
+    let hwdecMode = Number(effectiveDecoder(ch)) || 0;
+    const voPref = effectiveCore(ch);
+    // 自动模式重试第 2 级：改用软件解码
+    if ((S.prefs.player_core || 0) === 0 && S.coreRetryLevel >= 2) hwdecMode = 2;
+    const kind = engine.play(resolved.url, {
+      streamType: resolved.streamType,
+      userAgent: line.user_agent || '',
+      customHeaders: line.custom_headers || '',
+      voPref,
+      hwdecMode,
+      passthrough: !!S.prefs.audio_passthrough,
+      cacheMs: Number(S.prefs.network_cache_ms) || 0,
+      isDirect: !!resolved.isDirect
+    });
+    log('play', ch.name, `line ${S.currentLineIndex + 1}/${lines.length}`, kind, `vo=${voPref} hwdec=${hwdecMode}`, resolved.url);
+
+    clearTimeout(S.connectTimer);
+    S.connectTimer = setTimeout(() => {
+      if (gen !== S.playGen) return;
+      if (!engine.started) onEngineError(kind, '连接超时');
+    }, 30000);
+  }
+
+  function onEnginePlaying(info) {
+    clearTimeout(S.connectTimer);
+    hideBuffering();
+    el.videoPlaceholder.classList.remove('show');
+    if (!S.catchup) { S.osdInfoText = info || engine.describe(); S.skipCount = 0; }
+    updateOsdInfo();
+    updateOsdBase();
+    if (S.osdVisible) { updateOsdEpg(); updateOsdProgress(); applyVodMode(); }
+    if (!S.playStartTs) S.playStartTs = Date.now();
+    updateTrackButtons();
+  }
+
+  function onEngineError(kind, detail) {
+    clearTimeout(S.connectTimer);
+    hideBuffering();
+    log('engine error', kind, detail);
+    S.osdInfoText = '播放失败';
+    updateOsdInfo();
+    handlePlaybackError(kind, detail);
+  }
+
+  function handlePlaybackError(kind, detail) {
+    const ch = currentChannel();
+    if (!ch || S.authVisible) return;
+    const lines = getLines(ch);
+    S.playGen++; // 使当前播放回调失效
+
+    // 回看失败：把服务端给出的原因显示出来，然后返回直播
+    if (S.catchup) {
+      const why = String(detail || '').trim();
+      const shortWhy = why && why !== '播放失败' ? (why.length > 48 ? why.slice(0, 48) + '…' : why) : '';
+      toast(shortWhy ? `回看失败：${shortWhy}，返回直播` : '回看播放失败，返回直播', 4200);
+      S.catchup = null; S.osdInfoText = '';
+      loadEpgForChannel(ch, true);
+      playCurrentLine();
+      return;
+    }
+
+    const globalCore = S.prefs.player_core || 0;
+    // 手动指定内核：只换线路，不换内核
+    if (globalCore !== 0) {
+      if (lines.length > 1 && S.currentLineIndex < lines.length - 1) {
+        S.currentLineIndex++;
+        mp.memory.updateLine(ch.id, S.currentLineIndex);
+        toast(`当前线路无法播放，切换线路 ${S.currentLineIndex + 1}...`);
+        playCurrentLine();
+        return;
+      }
+      S.currentLineIndex = 0;
+      S.osdInfoText = '所有线路均无法播放，请切换为智能模式或更换其他频道';
+      showOsd();
+      return;
+    }
+
+    // 智能模式 1：优先切换线路
+    if (lines.length > 1 && S.currentLineIndex < lines.length - 1) {
+      S.currentLineIndex++;
+      S.coreRetryLevel = 0;
+      mp.memory.updateLine(ch.id, S.currentLineIndex);
+      toast(`当前线路失效，切换线路 ${S.currentLineIndex + 1}...`);
+      playCurrentLine();
+      return;
+    }
+    // 智能模式 2：所有线路失败后切换内核重试
+    if (S.coreRetryLevel < 2) {
+      S.currentLineIndex = 0;
+      S.coreRetryLevel++;
+      const coreName = S.coreRetryLevel === 1 ? 'GPU 渲染' : '软件解码';
+      toast(`所有线路失败，尝试使用 ${coreName} 重试...`);
+      playCurrentLine();
+      return;
+    }
+    // 全部失败：自动跳过
+    S.coreRetryLevel = 0;
+    S.currentLineIndex = 0;
+    toast('所有线路和内核均已失效', 3000);
+    S.skipCount++;
+    if (S.skipCount >= MAX_AUTO_SKIPS) {
+      S.skipCount = 0;
+      S.osdInfoText = '多个频道连续播放失败，已停止自动换台';
+      toast(S.osdInfoText, 3000);
+      showOsd();
+      return;
+    }
+    toast('当前频道失效，自动为您跳过');
+    if (S.channels.length) {
+      const gen = S.playGen;
+      S.autoSkipTimer = setTimeout(() => {
+        if (gen !== S.playGen || S.authVisible) return;
+        playChannel((S.currentIndex + 1) % S.channels.length, { autoSkip: true });
+      }, 1000);
+    }
+  }
+
+  function onEngineEnded() {
+    const ch = currentChannel();
+    if (!ch) return;
+    if (S.catchup) {
+      toast('回看播放完毕');
+      S.catchup = null; S.osdInfoText = '回看播放完毕';
+      showOsd();
+      loadEpgForChannel(ch, true);
+      return;
+    }
+    if (S.isVod) {
+      S.osdInfoText = '播放完毕';
+      showOsd();
+      updateVodInfo();
+      return;
+    }
+    // 直播流断流：1 秒后静默重连当前线路
+    S.osdInfoText = '连接中...';
+    updateOsdInfo();
+    showBuffering('连接中...');
+    const gen = S.playGen;
+    setTimeout(() => { if (gen === S.playGen && !S.authVisible && S.mainStarted) playCurrentLine(); }, 1000);
+  }
+
+  function onMeta(meta) {
+    if (isSeekable() && meta.duration && !S.vodDur) S.vodDur = meta.duration;
+    updateVodInfo();
+  }
+
+  function onTimeUpdate(cur, dur) {
+    S.vodCur = cur;
+    if (dur) S.vodDur = dur;
+    if (isSeekable() && !S.vodSeeking && S.vodDur > 0) {
+      const p = clamp(Math.round((cur / S.vodDur) * 1000), 0, 1000);
+      if (S.osdVisible) {
+        el.vodSeek.value = String(p);
+        el.vodCur.textContent = formatHMS(cur);
+        el.vodTotal.textContent = formatHMS(S.vodDur);
+      }
+    }
+    if (S.osdVisible && !S.isVod) updateOsdProgress();
+    if (S.osdVisible && S.isVod) updateOsdProgress();
+  }
+
+  function switchChannel(delta) {
+    if (!S.channels.length) return;
+    const n = S.channels.length;
+    let idx = S.currentIndex;
+    if (idx < 0) idx = 0;
+    else idx = (idx + delta + n) % n;
+    if (idx === S.currentIndex && engine.isAlive() && !S.isVod) return;
+    S.currentLineIndex = 0; // 手动换台重置线路（playChannel 会从记忆读取）
+    playChannel(idx);
+  }
+
+  function reportHistory() {
+    if (!S.playStartTs) return;
+    const dur = Math.round((Date.now() - S.playStartTs) / 1000);
+    S.playStartTs = 0;
+    const ch = currentChannel();
+    if (!ch || dur < 1) return;
+    const lastPos = Math.round(engine.getTimePos() || 0);
+    mp.api('history', { method: 'POST', body: { channel_id: ch.id, duration: dur, last_pos: lastPos, client_id: S.clientId || 0 } }).catch(() => {});
+  }
+
+  // ───────────────────────────── OSD ─────────────────────────────
+  function showBuffering(text) { el.bufferingText.textContent = text || '缓冲中...'; el.buffering.classList.remove('hidden'); }
+  function hideBuffering() { el.buffering.classList.add('hidden'); }
+  function showPlaceholder() { el.videoPlaceholder.classList.add('show'); }
+
+  function updateOsdBase() {
+    const ch = currentChannel();
+    if (!ch) return;
+    const lines = getLines(ch);
+    el.osdNum.textContent = pad3(ch.globalIndex + 1);
+    el.osdName.textContent = ch.name || '';
+    el.osdLineInfo.textContent = lines.length ? `${Math.min(S.currentLineIndex, lines.length - 1) + 1}/${lines.length}` : '';
+    const logoUrl = ch.logo ? absUrl(ch.logo) : '';
+    if (S.prefs.show_channel_logo && logoUrl) { el.osdLogo.src = logoUrl; el.osdLogo.classList.remove('hidden'); el.osdLogo.onerror = () => el.osdLogo.classList.add('hidden'); }
+    else { el.osdLogo.classList.add('hidden'); }
+    updateOsdInfo();
+  }
+
+  function updateOsdInfo() {
+    el.osdInfo.textContent = S.osdInfoText || '';
+  }
+
+  function findLiveProgram(programs) {
+    const now = Date.now();
+    for (let i = 0; i < programs.length; i++) {
+      const s = parseLocalTime(programs[i].start_time), e = parseLocalTime(programs[i].end_time);
+      if (s && e && now >= s.getTime() && now < e.getTime()) return i;
+    }
+    return -1;
+  }
+
+  function updateOsdEpg() {
+    const ch = currentChannel();
+    if (!ch) return;
+    let curText = '', nextText = '';
+    const programs = S.currentEpgPrograms || [];
+    const liveIdx = programs.length ? findLiveProgram(programs) : -1;
+    if (S.catchup) {
+      curText = `回看: ${S.catchup.title}`;
+      nextText = '';
+    } else if (liveIdx >= 0) {
+      const p = programs[liveIdx];
+      curText = `正在播放: ${hhmm(p.start_time)}-${hhmm(p.end_time)} ${p.title}`;
+      if (programs[liveIdx + 1]) nextText = `接下来: ${hhmm(programs[liveIdx + 1].start_time)} ${programs[liveIdx + 1].title}`;
+      else if (ch.next_epg) nextText = `接下来: ${ch.next_epg}`;
+    } else {
+      curText = ch.current_epg ? `正在播放: ${ch.current_epg}` : '';
+      nextText = ch.next_epg ? `接下来: ${ch.next_epg}` : '';
+    }
+    el.osdEpg.textContent = curText;
+    el.osdNextEpg.textContent = nextText;
+  }
+
+  function currentPercent() {
+    const ch = currentChannel();
+    if (!ch) return 0;
+    if (S.isVod && S.vodDur > 0) return clamp((S.vodCur / S.vodDur) * 100, 0, 100);
+    if (S.catchup) return S.vodDur > 0 ? clamp((S.vodCur / S.vodDur) * 100, 0, 100) : 0;
+    // 优先用当前 EPG 节目实际时间
+    const programs = S.currentEpgPrograms || [];
+    const liveIdx = programs.length ? findLiveProgram(programs) : -1;
+    if (liveIdx >= 0) {
+      const s = parseLocalTime(programs[liveIdx].start_time), e = parseLocalTime(programs[liveIdx].end_time);
+      if (s && e && e > s) return clamp(((Date.now() - s.getTime()) / (e.getTime() - s.getTime())) * 100, 0, 100);
+    }
+    return dynamicPercent(ch);
+  }
+
+  // 可拖动进度条（点播 / 回看 共用信息栏里的 vodControl：暂停键 + 当前时间 + 进度条 + 总时长）
+  function isSeekable() { return !!S.isVod || !!S.catchup; }
+
+  function updateOsdProgress() {
+    el.osdProgressFill.style.width = `${currentPercent().toFixed(1)}%`;
+    if (isSeekable()) updateVodInfo();
+  }
+
+  function applyVodMode() {
+    const vod = isSeekable();
+    el.vodControl.classList.toggle('hidden', !vod);
+    el.osdProgress.classList.toggle('hidden', vod);
+    if (el.btnOsdLive) el.btnOsdLive.classList.toggle('hidden', !S.catchup); // 回看时才显示「返回直播」
+    if (vod) updateVodInfo();
+  }
+
+  function updateVodInfo() {
+    if (!isSeekable()) { el.btnAudio.classList.add('hidden'); el.btnSubtitle.classList.add('hidden'); return; }
+    el.vodCur.textContent = formatHMS(S.vodCur);
+    el.vodTotal.textContent = formatHMS(S.vodDur || 0);
+    if (S.vodDur > 0 && !S.vodSeeking) el.vodSeek.value = String(clamp(Math.round((S.vodCur / S.vodDur) * 1000), 0, 1000));
+    el.btnVodPlay.textContent = S.paused ? '▶' : '❚❚';
+    const au = engine.getAudioTracks(), sub = engine.getSubtitleTracks();
+    el.btnAudio.classList.toggle('hidden', au.length === 0);
+    el.btnSubtitle.classList.toggle('hidden', sub.length === 0);
+  }
+
+  function updateTrackButtons() {
+    if (!isSeekable()) { el.btnAudio.classList.add('hidden'); el.btnSubtitle.classList.add('hidden'); return; }
+    updateVodInfo();
+  }
+
+  function toggleVodPlay() {
+    if (!isSeekable()) return;
+    const target = !S.paused;
+    engine.pause(target);
+    S.paused = target;
+    updateVodInfo();
+    showOsd();
+  }
+
+  function showOsd() {
+    if (S.authVisible) return;
+    if (!currentChannel()) return;
+    updateOsdBase(); updateOsdEpg(); applyVodMode(); updateOsdProgress();
+    el.osd.classList.remove('hidden');
+    // 重新触发进入动画
+    el.osd.style.animation = 'none'; void el.osd.offsetWidth; el.osd.style.animation = '';
+    S.osdVisible = true;
+    restartOsdTimer();
+    updateTimeOverlay();
+    updateGlobalProgress();
+  }
+
+  function restartOsdTimer() {
+    clearTimeout(S.osdTimer);
+    S.osdTimer = setTimeout(() => { if (!S.vodSeeking && !S.seekHold) hideOsd(); else restartOsdTimer(); }, OSD_HIDE_MS);
+  }
+
+  function hideOsd() {
+    el.osd.classList.add('hidden');
+    S.osdVisible = false;
+    updateTimeOverlay();
+    updateGlobalProgress();
+  }
+
+  // ───────────────────────────── VOD 拖动 ─────────────────────────────
+  function seekTo(sec) {
+    const dur = S.vodDur || engine.getDuration() || 0;
+    if (!dur) return;
+    const t = clamp(sec, 0, Math.max(0, dur - 0.5));
+    engine.seek(t);
+    S.vodCur = t;
+    updateVodInfo();
+  }
+
+  function startSeek(dir) {
+    const dur = S.vodDur || engine.getDuration() || 0;
+    if (!dur) return;
+    if (S.seekHold) return;
+    S.seekHold = { dir, start: performance.now() };
+    showOsd();
+    seekTo((S.vodCur || engine.getTimePos() || 0) + dir * Math.max(10, dur * 0.03));
+    S.seekTimer = setInterval(() => {
+      if (!S.seekHold) return;
+      const p = S.vodCur || 0;
+      const elapsed = (performance.now() - S.seekHold.start) / 1000;
+      const speed = Math.min(60 + elapsed * 60, 300);
+      seekTo(p + S.seekHold.dir * speed * 0.08);
+      restartOsdTimer();
+    }, 80);
+  }
+
+  function stopSeek() {
+    if (S.seekTimer) { clearInterval(S.seekTimer); S.seekTimer = null; }
+    if (S.seekHold) { S.seekHold = null; restartOsdTimer(); }
+  }
+
+  // ───────────────────────────── EPG ─────────────────────────────
+  function cachedEpg(name) {
+    const e = S.epgCache.get(name);
+    if (!e) return null;
+    if (Date.now() - e.ts > 30 * 60 * 1000) { S.epgCache.delete(name); return null; }
+    return e.programs;
+  }
+
+  async function loadEpgForChannel(ch, silent) {
+    if (!ch) return;
+    const cached = cachedEpg(ch.name);
+    if (cached) {
+      if (ch.id === S.currentChannelId) S.currentEpgPrograms = cached;
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgList = cached; S.epgLoading = false; renderEpg(); }
+      updateOsdEpg();
+      return;
+    }
+    if (S.activePanel === 'epg' && S.epgChannelId === ch.id && !silent) { S.epgLoading = true; renderEpg(); }
+    try {
+      const json = await api(`epg?channel_id=${encodeURIComponent(ch.name)}`);
+      const programs = (json.code === 0 && Array.isArray(json.data)) ? json.data : [];
+      S.epgCache.set(ch.name, { ts: Date.now(), programs });
+      if (S.currentChannelId === ch.id) {
+        S.currentEpgPrograms = programs;
+        if (!S.catchup) updateOsdEpg();
+        if (S.osdVisible) updateOsdProgress();
+      }
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) {
+        S.epgList = programs; S.epgLoading = false;
+        const live = findLiveProgram(programs);
+        S.epgFocus = live >= 0 ? live : 0;
+        renderEpg();
+      }
+    } catch (e) {
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgLoading = false; S.epgList = []; renderEpg(); }
+    }
+  }
+
+  function openEpg() {
+    const ch = currentChannel();
+    if (!ch) return;
+    closeAllPanels();
+    S.activePanel = 'epg';
+    S.epgChannelId = ch.id;
+    S.epgFocus = 0;
+    el.epgMenu.classList.remove('hidden');
+    const cached = cachedEpg(ch.name);
+    if (cached) {
+      S.epgList = cached; S.epgLoading = false;
+      const live = findLiveProgram(cached);
+      S.epgFocus = live >= 0 ? live : 0;
+      renderEpg();
+    } else {
+      S.epgList = S.currentEpgPrograms || []; S.epgLoading = true;
+      const live = findLiveProgram(S.epgList);
+      S.epgFocus = live >= 0 ? live : 0;
+      renderEpg();
+      loadEpgForChannel(ch, false);
+    }
+    scrollEpgFocusIntoView();
+  }
+
+  function closeEpg() {
+    el.epgMenu.classList.add('hidden');
+    S.activePanel = null;
+    S.epgLoading = false;
+  }
+
+  function renderEpg() {
+    el.epgLoading.classList.toggle('hidden', !S.epgLoading);
+    if (S.epgLoading && !S.epgList.length) { el.epgList.innerHTML = ''; el.epgEmpty.classList.add('hidden'); return; }
+    const programs = S.epgList || [];
+    if (!programs.length) { el.epgList.innerHTML = ''; el.epgEmpty.classList.toggle('hidden', S.epgLoading); return; }
+    el.epgEmpty.classList.add('hidden');
+    const ch = currentChannel();
+    const support = !!(ch && (ch.support_catchup || getLines(ch).some(l => l.support_catchup)));
+    const liveIdx = findLiveProgram(programs);
+    const now = Date.now();
+    const catchupIdx = S.catchup && ch && ch.id === S.currentChannelId ? programs.findIndex(p => p.start_time === S.catchup.startTime) : -1;
+    const playingIdx = catchupIdx >= 0 ? catchupIdx : liveIdx;
+    let html = '';
+    programs.forEach((p, i) => {
+      const isLive = (() => { const s = parseLocalTime(p.start_time), e = parseLocalTime(p.end_time); return s && e && now >= s.getTime() && now < e.getTime(); })();
+      const past = i < liveIdx || (liveIdx === -1 && i < programs.length);
+      const canCatch = support && !isLive && past && p !== programs[liveIdx];
+      let title = p.title || '';
+      let suffix = '';
+      if (i === playingIdx) suffix = catchupIdx >= 0 ? ' (回看中)' : ' (正在播出)';
+      let badge = '';
+      if (suffix) badge = `<span class="e-now">${catchupIdx >= 0 ? '回看中' : '正在播出'}</span>`;
+      else if (canCatch) badge = `<span class="e-badge">可回看</span>`;
+      html += `<div class="epg-item${i === playingIdx ? ' playing' : ''}${i === S.epgFocus ? ' focused' : ''}" data-idx="${i}">
+        <span class="e-time">${esc(hhmm(p.start_time))}</span>
+        <span class="e-title">${esc(title + suffix)}</span>${badge}
+      </div>`;
+    });
+    el.epgList.innerHTML = html;
+    Array.from(el.epgList.children).forEach((node) => {
+      node.onclick = () => { S.epgFocus = Number(node.dataset.idx); selectEpgProgram(S.epgFocus); };
+      node.onmouseenter = () => { S.epgFocus = Number(node.dataset.idx); renderEpgFocusOnly(); };
+    });
+  }
+
+  function renderEpgFocusOnly() {
+    Array.from(el.epgList.children).forEach((node, i) => node.classList.toggle('focused', i === S.epgFocus));
+  }
+
+  function scrollEpgFocusIntoView() {
+    const node = el.epgList.children[S.epgFocus];
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+  }
+
+  // 回看中返回当前频道直播（信息栏「返回直播」按钮 / 节目单里点「正在播出」的节目）
+  function returnToLive() {
+    const ch = currentChannel();
+    if (!ch || !S.catchup) return;
+    S.catchup = null;
+    S.osdInfoText = '';
+    S.coreRetryLevel = 0;
+    S.vodDur = 0; S.vodCur = 0;
+    loadEpgForChannel(ch, true);
+    showOsd();
+    playCurrentLine();
+  }
+
+  function selectEpgProgram(i) {
+    const ch = currentChannel(); const programs = S.epgList || [];
+    const p = programs[i];
+    if (!ch || !p) return;
+    const support = !!(ch.support_catchup || getLines(ch).some(l => l.support_catchup));
+    const liveIdx = findLiveProgram(programs);
+    const isLive = liveIdx === i;
+    const past = i < liveIdx || (liveIdx === -1 && i < programs.length);
+    if (isLive) { closeEpg(); if (S.catchup) returnToLive(); else showOsd(); return; }
+    if (!support || !past) { toast('该频道不支持回看'); return; }
+    const s = parseLocalTime(p.start_time), e = parseLocalTime(p.end_time);
+    if (!s || !e) { toast('节目时间无效'); return; }
+    S.catchup = {
+      startTime: p.start_time, endTime: p.end_time, title: p.title || '',
+      startUnix: Math.floor(s.getTime() / 1000), endUnix: Math.floor(e.getTime() / 1000)
+    };
+    closeEpg();
+    S.coreRetryLevel = 0;
+    S.currentLineIndex = 0;
+    showOsd();
+    playCurrentLine();
+  }
+
+  // ───────────────────────────── 换台面板 ─────────────────────────────
+  function openZapping(focusOnGroups, resetToPlaying) {
+    if (!S.channels.length) { toast('暂无可用频道'); return; }
+    closeAllPanels();
+    S.activePanel = 'zapping';
+    const playing = currentChannel();
+    if (resetToPlaying !== false) S.currentGroupId = playing ? (playing.group_id || 0) : 0;
+    refilter();
+    S.zFocus = focusOnGroups ? 'groups' : 'channels';
+    S.zGroupIndex = Math.max(0, S.groups.findIndex(g => g.id === S.currentGroupId));
+    const ci = S.filtered.findIndex(c => c.id === S.currentChannelId);
+    S.zChannelIndex = ci >= 0 ? ci : 0;
+    el.zappingMenu.classList.remove('hidden');
+    renderZapping();
+    scrollGroupIntoView(); scrollChannelIntoView();
+    resetZapHideTimer();
+  }
+
+  function closeZapping() {
+    el.zappingMenu.classList.add('hidden');
+    clearTimeout(S.zHideTimer); clearTimeout(S.zGroupTimer);
+    if (S.activePanel === 'zapping') S.activePanel = null;
+  }
+
+  function resetZapHideTimer() {
+    clearTimeout(S.zHideTimer);
+    S.zHideTimer = setTimeout(() => { if (S.activePanel === 'zapping') closeZapping(); }, ZAP_HIDE_MS);
+  }
+
+  function renderZapping() {
+    renderGroupList(); renderChannelList();
+  }
+
+  function renderZappingIfOpen() {
+    if (S.activePanel === 'zapping') renderZapping();
+  }
+
+  function renderGroupList() {
+    let html = '';
+    S.groups.forEach((g, i) => {
+      const cls = `group-item${g.id === S.currentGroupId ? ' selected' : ''}${S.zFocus === 'groups' && i === S.zGroupIndex ? ' focused' : ''}`;
+      html += `<div class="${cls}" data-idx="${i}"><span class="indicator"></span><span class="gname">${esc(g.name)}</span></div>`;
+    });
+    el.groupList.innerHTML = html;
+    Array.from(el.groupList.children).forEach((node) => {
+      node.onclick = () => {
+        S.zGroupIndex = Number(node.dataset.idx);
+        S.zFocus = 'channels';
+        applyGroupFocus();
+        renderZapping();
+        scrollChannelIntoView();
+        resetZapHideTimer();
+      };
+    });
+  }
+
+  function renderChannelList() {
+    const list = S.filtered || [];
+    if (!list.length) { el.channelList.innerHTML = '<div class="no-data">暂无频道</div>'; return; }
+    let html = '';
+    list.forEach((ch, i) => {
+      const lines = getLines(ch);
+      const playing = ch.id === S.currentChannelId;
+      const focused = S.zFocus === 'channels' && i === S.zChannelIndex;
+      const pct = dynamicPercent(ch);
+      const epgText = ch.current_epg || ch.description || '';
+      const logo = (S.prefs.show_channel_logo && ch.logo) ? `<img class="c-logo" src="${esc(absUrl(ch.logo))}" onerror="this.style.visibility='hidden'">` : '';
+      const badge = lines.length && lines[0].stream_type ? `<span class="c-badge">${esc(String(lines[0].stream_type).toUpperCase())}</span>` : '';
+      const star = ch.is_favorite ? '<span class="c-star">★</span>' : '';
+      const epgBar = (ch.current_epg && ch.current_epg.trim()) ? `<div class="c-epg-bar"><div style="width:${pct}%"></div></div>` : '';
+      html += `<div class="channel-item${playing ? ' playing' : ''}${focused ? ' focused' : ''}" data-idx="${i}">
+        <span class="playing-bar"></span>
+        <span class="c-num">${pad3((ch.globalIndex ?? i) + 1)}</span>
+        ${logo}
+        <div class="c-main">
+          <div class="c-name">${esc(ch.name)}</div>
+          ${epgText ? `<div class="c-epg">${esc(epgText)}</div>` : ''}
+          ${epgBar}
+        </div>
+        ${badge}${star}
+      </div>`;
+    });
+    el.channelList.innerHTML = html;
+    Array.from(el.channelList.children).forEach((node) => {
+      node.onclick = () => {
+        const i = Number(node.dataset.idx);
+        const ch = S.filtered[i];
+        if (!ch) return;
+        closeZapping();
+        playChannel(S.channels.indexOf(ch));
+      };
+      node.onmouseenter = () => {
+        if (S.zFocus !== 'channels' || S.zChannelIndex !== Number(node.dataset.idx)) {
+          S.zFocus = 'channels'; S.zChannelIndex = Number(node.dataset.idx);
+          renderGroupList(); renderChannelListFocusOnly(); scrollChannelIntoView();
+        }
+      };
+    });
+  }
+
+  function renderChannelListFocusOnly() {
+    const nodes = el.channelList.children;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i]; if (!n.classList) continue;
+      n.classList.toggle('focused', S.zFocus === 'channels' && i === S.zChannelIndex);
+    }
+  }
+
+  function scrollGroupIntoView() {
+    const node = el.groupList.children[S.zGroupIndex];
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+  }
+  function scrollChannelIntoView() {
+    const node = el.channelList.children[S.zChannelIndex];
+    if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+  }
+
+  function scheduleGroupApply() {
+    clearTimeout(S.zGroupTimer);
+    S.zGroupTimer = setTimeout(() => {
+      if (S.activePanel !== 'zapping') return;
+      applyGroupFocus();
+    }, 240);
+  }
+
+  function applyGroupFocus() {
+    clearTimeout(S.zGroupTimer);
+    const g = S.groups[S.zGroupIndex];
+    if (!g) return;
+    if (g.id !== S.currentGroupId) {
+      S.currentGroupId = g.id;
+      refilter();
+      const ci = S.filtered.findIndex(c => c.id === S.currentChannelId);
+      S.zChannelIndex = ci >= 0 ? ci : 0;
+    }
+    renderZapping();
+    scrollGroupIntoView(); scrollChannelIntoView();
+  }
+
+  // ───────────────────────────── 线路选择 ─────────────────────────────
+  function openLineMenu() {
+    const ch = currentChannel();
+    if (!ch) return;
+    const lines = getLines(ch);
+    if (lines.length <= 1) { toast('当前频道只有一条线路'); return; }
+    closeAllPanels();
+    S.activePanel = 'line';
+    S.lineFocus = S.currentLineIndex;
+    renderLineMenu();
+    el.lineMenu.classList.remove('hidden');
+  }
+  function closeLineMenu() {
+    el.lineMenu.classList.add('hidden');
+    if (S.activePanel === 'line') S.activePanel = null;
+  }
+  function renderLineMenu() {
+    const ch = currentChannel(); const lines = ch ? getLines(ch) : [];
+    let html = '';
+    lines.forEach((l, i) => {
+      const t = (l.stream_type || 'auto').toUpperCase();
+      const cur = i === S.currentLineIndex;
+      html += `<div class="line-item${cur ? ' current' : ''}${i === S.lineFocus ? ' focused' : ''}" data-idx="${i}">线路 ${i + 1} (${esc(t)})${cur ? ' - 当前' : ''}</div>`;
+    });
+    el.lineList.innerHTML = html;
+    Array.from(el.lineList.children).forEach((n) => {
+      n.onclick = () => { S.lineFocus = Number(n.dataset.idx); selectLine(S.lineFocus); };
+    });
+    const f = el.lineList.children[S.lineFocus]; if (f) f.scrollIntoView({ block: 'nearest' });
+  }
+  function selectLine(i) {
+    const ch = currentChannel();
+    if (!ch) return;
+    if (i !== S.currentLineIndex) {
+      S.currentLineIndex = i;
+      S.catchup = null; S.coreRetryLevel = 0;
+      mp.memory.updateLine(ch.id, i);
+      toast(`已手动切换至线路 ${i + 1}`);
+      closeLineMenu();
+      showOsd();
+      playCurrentLine();
+    } else closeLineMenu();
+  }
+
+  // ───────────────────────────── 音轨 / 字幕 ─────────────────────────────
+  function openTrackMenu(type) {
+    if (!currentChannel()) return;
+    let tracks = type === 'subtitle' ? engine.getSubtitleTracks() : engine.getAudioTracks();
+    if (!tracks.length) { toast(type === 'subtitle' ? '当前流没有可切换的字幕' : '当前流没有可切换的音轨'); return; }
+    closeAllPanels();
+    S.activePanel = 'track'; S.trackType = type;
+    if (type === 'subtitle') {
+      tracks = [{ index: -1, label: '关闭字幕', active: !tracks.some(t => t.active) }, ...tracks];
+    }
+    S.trackItems = tracks;
+    let fi = tracks.findIndex(t => t.active);
+    S.trackFocus = fi >= 0 ? fi : 0;
+    el.trackMenuTitle.textContent = type === 'subtitle' ? '选择字幕' : '选择音轨';
+    renderTrackMenu();
+    el.trackMenu.classList.remove('hidden');
+  }
+  function closeTrackMenu() {
+    el.trackMenu.classList.add('hidden');
+    if (S.activePanel === 'track') S.activePanel = null;
+  }
+  function renderTrackMenu() {
+    const tracks = S.trackItems || [];
+    let html = '';
+    tracks.forEach((t, i) => {
+      html += `<div class="track-item${t.active ? ' current' : ''}${i === S.trackFocus ? ' focused' : ''}${t.index < 0 ? ' none' : ''}" data-idx="${i}">${esc(t.label)}${t.active ? ' ✓' : ''}</div>`;
+    });
+    el.trackList.innerHTML = html;
+    Array.from(el.trackList.children).forEach((n) => { n.onclick = () => { S.trackFocus = Number(n.dataset.idx); selectTrack(S.trackFocus); }; });
+    const f = el.trackList.children[S.trackFocus]; if (f) f.scrollIntoView({ block: 'nearest' });
+  }
+  function selectTrack(i) {
+    const t = (S.trackItems || [])[i];
+    const ch = currentChannel();
+    if (!t || !ch) return;
+    if (S.trackType === 'audio') {
+      const r = engine.selectAudioTrack(t.index);
+      if (r) { mp.memory.updateTracks(ch.id, r.id, null); toast(`已切换音轨: ${r.label}`); }
+    } else {
+      const r = engine.selectSubtitleTrack(t.index);
+      if (r) { mp.memory.updateTracks(ch.id, null, r.id); toast(t.index < 0 ? '已关闭字幕' : `已切换字幕: ${r.label}`); }
+    }
+    closeTrackMenu();
+    showOsd();
+  }
+
+  // ───────────────────────────── 设置面板 ─────────────────────────────
+  // 解码模式 / 渲染后端 / 杜比透传 / 缓存时长变更后，立即以新参数重播当前流（主进程会按需重启 mpv）
+  function replayForOptionChange(delay = 250) {
+    if (S.authVisible || !S.mainStarted) return;
+    const ch = currentChannel();
+    if (!ch) return;
+    S.coreRetryLevel = 0;
+    clearTimeout(S.replayTimer);
+    S.replayTimer = setTimeout(() => {
+      if (S.authVisible || !S.mainStarted) return;
+      if (S.currentChannelId === ch.id) playCurrentLine();
+    }, delay);
+  }
+
+  function settingsSchema() {
+    const p = S.prefs; const ch = currentChannel(); const mem = S.currentMem || {};
+    const independent = mem.decoderMode != null && mem.playerCore != null;
+    const dec = independent ? mem.decoderMode : (p.decoder_mode || 0);
+    const core = independent ? mem.playerCore : (p.player_core || 0);
+    const hasCh = !!ch;
+    return [
+      { section: '播放与画面' },
+      { id: 'volume', label: '音量', kind: 'slider', min: 0, max: 100, step: 1, num: () => Number(p.volume == null ? 100 : p.volume), display: (v) => `${v}%`, set: (v) => setPref('volume', v) },
+      { id: 'audio_passthrough', label: '杜比音频', kind: 'cycle', value: () => ONOFF[p.audio_passthrough ? 1 : 0], next: () => !p.audio_passthrough, set: (v) => { setPref('audio_passthrough', v); renderSettings(); replayForOptionChange(); } },
+      { id: 'brightness', label: '画面亮度', kind: 'slider', min: 10, max: 100, step: 2, num: () => Number(p.brightness ?? 100), display: (v) => `${v}%`, set: (v) => setPref('brightness', v) },
+      { id: 'scale', label: '画面比例', kind: 'cycle', value: () => SCALE_NAMES[p.scale_mode] || '原始比例', next: () => SCALE_ORDER[(SCALE_ORDER.indexOf(p.scale_mode || 0) + 1) % SCALE_ORDER.length], set: (v) => { setPref('scale_mode', v); renderSettings(); } },
+      { id: 'decoder', label: '解码模式', kind: 'cycle', value: () => DECODER_NAMES[dec] || '自动识别', next: () => (dec + 1) % 3, set: async (v) => {
+          if (independent) { await mp.memory.updateDecoder(ch.id, v); S.currentMem.decoderMode = v; }
+          else await setPref('decoder_mode', v);
+          renderSettings();
+          replayForOptionChange();
+        } },
+      { id: 'core', label: '播放内核', kind: 'cycle', value: () => CORE_NAMES[core] || '自动选择', next: () => (core + 1) % 3, set: async (v) => {
+          if (independent) { await mp.memory.updateCore(ch.id, v); S.currentMem.playerCore = v; }
+          else await setPref('player_core', v);
+          renderSettings();
+          replayForOptionChange();
+        } },
+      { id: 'independent', label: '独立记忆', kind: 'cycle', value: () => independent ? '专属配置' : '跟随系统', next: () => !independent, set: async (on) => {
+          if (!hasCh) { toast('当前没有播放中的频道'); return; }
+          await mp.memory.setIndependent(ch.id, on, dec, core);
+          S.currentMem = (await mp.memory.get(ch.id)) || {};
+          toast(on ? '已为当前频道启用专属配置' : '当前频道已恢复跟随系统');
+          renderSettings();
+        } },
+      { id: 'window_mode', label: '全屏/画中画', kind: 'cycle',
+        value: () => S.pipMode ? '画中画' : (document.body.classList.contains('is-fullscreen') ? '全屏' : '未开启'),
+        next: () => ((S.pipMode ? 2 : (document.body.classList.contains('is-fullscreen') ? 1 : 0)) + 1) % 3,
+        set: async (v) => {
+          // 0=未开启 1=全屏 2=画中画：按目标状态退出/进入，保持三者互斥
+          try {
+            if (v === 2) {
+              if (document.body.classList.contains('is-fullscreen')) await toggleFullscreenState();
+              if (!S.pipMode) await enterPipMode();
+            } else if (v === 1) {
+              if (S.pipMode) await exitPipMode();
+              if (!document.body.classList.contains('is-fullscreen')) await toggleFullscreenState();
+            } else {
+              if (S.pipMode) await exitPipMode();
+              if (document.body.classList.contains('is-fullscreen')) await toggleFullscreenState();
+            }
+          } catch (_) { /* ignore */ }
+          if (S.activePanel === 'settings') renderSettings();
+        } },
+
+      { section: '网络' },
+      { id: 'network_cache_ms', label: '网络缓存时长', kind: 'slider', min: 0, max: 100, step: 1, num: () => Number(p.network_cache_ms) || 0, display: (v) => v === 0 ? '自动' : `${v * 50} ms`, set: (v) => { setPref('network_cache_ms', v); replayForOptionChange(900); } },
+      { id: 'server', label: '服务器地址', kind: 'action', value: () => S.serverUrl.replace(/^https?:\/\//, ''), act: openServerDialog },
+
+      { section: '界面显示' },
+      { id: 'show_channel_logo', label: '显示频道台标', kind: 'cycle', value: () => p.show_channel_logo ? '显示' : '隐藏', next: () => !p.show_channel_logo, set: (v) => { setPref('show_channel_logo', v); updateOsdBase(); renderZappingIfOpen(); renderSettings(); } },
+      { id: 'time_show_mode', label: '时间显示', kind: 'cycle', value: () => TIME_NAMES[p.time_show_mode || 0], next: () => ((p.time_show_mode || 0) + 1) % 4, set: (v) => { setPref('time_show_mode', v); updateTimeOverlay(); renderSettings(); } },
+      { id: 'global_progress_bar', label: '全局进度条显示', kind: 'cycle', value: () => PROGRESS_NAMES[p.global_progress_bar || 0], next: () => ((p.global_progress_bar || 0) + 1) % 3, set: (v) => { setPref('global_progress_bar', v); updateGlobalProgress(); renderSettings(); } },
+
+      { section: '系统' },
+      { id: 'reverse_channel_keys', label: '换台按键反转', kind: 'cycle', value: () => p.reverse_channel_keys ? '开启' : '关闭', next: () => !p.reverse_channel_keys, set: (v) => { setPref('reverse_channel_keys', v); renderSettings(); } },
+      { id: 'logs', label: '日志文件', kind: 'action', value: () => '打开 ›', act: async () => {
+          try {
+            const r = await mp.app.openLogs();
+            if (r && r.path) toast(`已打开日志文件夹：${r.path}`, 2200);
+            else toast('无法打开日志文件夹', 2000);
+          } catch (_) { toast('无法打开日志文件夹', 2000); }
+        } },
+      { id: 'about', label: '关于本机', kind: 'action', value: () => '›', act: openAbout }
+    ];
+  }
+
+  function settingsFocusable() {
+    return S.schema.filter(it => !it.section);
+  }
+
+  function openSettings() {
+    // 未连上服务器（认证页）也能打开设置菜单：面板浮在认证页之上（见 styles.css .settings.on-auth）
+    closeAllPanels();
+    S.activePanel = 'settings';
+    S.settingsFocus = 0;
+    el.settingsMenu.classList.toggle('on-auth', !!S.authVisible);
+    el.settingsMenu.classList.remove('hidden');
+    renderSettings();
+  }
+
+  function closeSettings() {
+    el.settingsMenu.classList.add('hidden');
+    if (S.activePanel === 'settings') S.activePanel = null;
+  }
+
+  function toggleSettings() {
+    if (S.activePanel === 'settings') closeSettings();
+    else openSettings();
+  }
+
+  let settingsFocusables = [];
+
+  function renderSettings() {
+    S.schema = settingsSchema();
+    settingsFocusables = S.schema.filter(it => !it.section);
+    if (S.settingsFocus >= settingsFocusables.length) S.settingsFocus = settingsFocusables.length - 1;
+    if (S.settingsFocus < 0) S.settingsFocus = 0;
+    let fi = -1;
+    let html = '';
+    S.schema.forEach((it) => {
+      if (it.section) { html += `<div class="set-section">${esc(it.section)}</div>`; return; }
+      fi++;
+      const focused = fi === S.settingsFocus;
+      if (it.kind === 'slider') {
+        const v = it.num();
+        html += `<div class="set-item${focused ? ' focused' : ''}" data-fi="${fi}">
+          <span class="s-label">${esc(it.label)}</span>
+          <span class="set-slider"><input type="range" min="${it.min}" max="${it.max}" step="${it.step}" value="${v}" data-fi="${fi}" data-sid="${it.id}"><span class="s-val-num" id="sval-${it.id}">${esc(it.display(v))}</span></span>
+        </div>`;
+      } else {
+        html += `<div class="set-item${it.kind === 'action' ? ' arrow' : ''}${focused ? ' focused' : ''}" data-fi="${fi}">
+          <span class="s-label">${esc(it.label)}</span><span class="s-value">${esc(it.value())}</span>
+        </div>`;
+      }
+    });
+    el.settingsList.innerHTML = html;
+
+    Array.from(el.settingsList.querySelectorAll('.set-item')).forEach((node) => {
+      const i = Number(node.dataset.fi);
+      node.onmouseenter = () => { S.settingsFocus = i; renderSettingsFocusOnly(); };
+      node.onclick = (ev) => {
+        if (ev.target && ev.target.tagName === 'INPUT') return;
+        S.settingsFocus = i; renderSettingsFocusOnly(); activateSetting(i);
+      };
+    });
+    Array.from(el.settingsList.querySelectorAll('input[type=range]')).forEach((inp) => {
+      const it = settingsFocusables[Number(inp.dataset.fi)];
+      inp.oninput = () => {
+        const v = Number(inp.value);
+        const lab = el.settingsList.querySelector(`#sval-${it.id}`);
+        if (lab) lab.textContent = it.display(v);
+        it.set(v);
+      };
+      inp.onchange = () => { renderSettingsFocusOnly(); };
+      inp.onfocus = () => { S.settingsFocus = Number(inp.dataset.fi); renderSettingsFocusOnly(); };
+    });
+    const focusedNode = el.settingsList.querySelector('.set-item.focused');
+    if (focusedNode && focusedNode.scrollIntoView) focusedNode.scrollIntoView({ block: 'nearest' });
+  }
+
+  function renderSettingsFocusOnly() {
+    const nodes = el.settingsList.querySelectorAll('.set-item');
+    nodes.forEach((n) => n.classList.toggle('focused', Number(n.dataset.fi) === S.settingsFocus));
+  }
+
+  function activateSetting(i) {
+    const it = settingsFocusables[i];
+    if (!it) return;
+    if (it.kind === 'cycle') it.set(it.next());
+    else if (it.kind === 'action') it.act();
+    else if (it.kind === 'slider') { /* 滑块用左右键 */ }
+  }
+
+  function adjustSlider(i, delta) {
+    const it = settingsFocusables[i];
+    if (!it || it.kind !== 'slider') return;
+    const cur = it.num();
+    const v = clamp(cur + delta * it.step, it.min, it.max);
+    if (v === cur) return;
+    it.set(v);
+    renderSettings();
+  }
+
+  async function checkUpdate() {
+    toast('正在检查更新...', 1500);
+    const r = await mp.app.checkUpdate();
+    if (!r || !r.ok) { toast('检查更新失败，请检查网络'); return; }
+    const u = r.update;
+    if (u && u.version_code > r.versionCode) {
+      toast(`发现新版本 v${u.version_name}`, 3000);
+      if (u.download_url) mp.app.openExternal(u.download_url);
+    } else {
+      toast(`当前已是最新版本 v${S.version}`, 2200);
+    }
+  }
+
+  // ───────────────────────────── 关于本机 ─────────────────────────────
+  async function openAbout() {
+    let d;
+    try { d = await mp.app.getAbout(); } catch (e) { toast('读取设备信息失败'); return; }
+    S.aboutData = d;
+    el.aboutList.innerHTML = [
+      ['系统版本', d.os], ['硬件型号', d.hardware], ['处理器', d.cpu], ['运行内存', d.ram],
+      ['本地 IP', d.ip], ['设备 ID', d.deviceId], ['播放内核', d.player || 'mpv'], ['客户端版本', `v${d.version}（${d.shell ? d.shell : 'Electron ' + d.electron}）`]
+    ].map(([k, v]) => `<div class="about-row"><span class="a-label">${esc(k)}</span><span class="a-value">${esc(v)}</span></div>`).join('');
+    el.aboutDialog.classList.remove('hidden');
+    S.activePanel = 'about';
+  }
+  function closeAbout() {
+    el.aboutDialog.classList.add('hidden');
+    if (S.activePanel === 'about') { S.activePanel = 'settings'; el.settingsMenu.classList.remove('hidden'); renderSettings(); }
+  }
+
+  // ───────────────────────────── 服务器地址编辑 ─────────────────────────────
+  let serverDialogFromAuth = false;
+  function openServerDialog(fromAuth) {
+    serverDialogFromAuth = !!fromAuth;
+    el.serverInput.value = (S.serverUrls && S.serverUrls.length ? S.serverUrls : [S.serverUrl]).join('\n');
+    el.serverLocation.value = '';
+    el.serverError.classList.add('hidden');
+    el.serverDialog.classList.remove('hidden');
+    S.activePanel = 'server';
+    setTimeout(() => el.serverInput.focus(), 30);
+  }
+  function closeServerDialog() {
+    el.serverDialog.classList.add('hidden');
+    el.serverInput.blur();
+    if (S.authVisible && serverDialogFromAuth) { S.activePanel = null; el.authScreen.classList.remove('hidden'); }
+    else { S.activePanel = 'settings'; el.settingsMenu.classList.add('on-auth'); el.settingsMenu.classList.remove('hidden'); renderSettings(); }
+  }
+  async function saveServerDialog() {
+    const input = el.serverInput.value.trim();
+    const location = el.serverLocation.value.trim();
+    if (!input) { el.serverError.textContent = '请输入服务器地址'; el.serverError.classList.remove('hidden'); return; }
+    el.serverSave.disabled = true;
+    const r = await mp.auth.setServer(input, location);
+    el.serverSave.disabled = false;
+    if (!r || !r.ok) { el.serverError.textContent = (r && r.error) || '保存失败'; el.serverError.classList.remove('hidden'); return; }
+    S.serverUrl = r.serverUrl; S.serverUrls = r.serverUrls;
+    el.serverDialog.classList.add('hidden'); el.serverInput.blur();
+    S.activePanel = null;
+    // 若在认证页上从设置菜单进入服务器地址：保存后回到设置菜单（仍在认证页旁边）
+    if (S.authVisible && !serverDialogFromAuth) {
+      S.activePanel = 'settings';
+      el.settingsMenu.classList.add('on-auth');
+      el.settingsMenu.classList.remove('hidden');
+      renderSettings();
+    }
+    toast('服务器已保存，正在重新连接...');
+  }
+
+  // ───────────────────────────── 退出确认 ─────────────────────────────
+  function openExitDialog() {
+    if (S.authVisible) return;
+    closeAllPanels();
+    S.activePanel = 'exit'; S.exitFocus = 0;
+    el.exitDialog.classList.remove('hidden');
+    renderExitFocus();
+  }
+  function closeExitDialog() {
+    el.exitDialog.classList.add('hidden');
+    if (S.activePanel === 'exit') S.activePanel = null;
+  }
+  function renderExitFocus() {
+    el.exitDialog.querySelectorAll('.exit-btn').forEach((b, i) => b.classList.toggle('focused', i === S.exitFocus));
+  }
+  function activateExit() {
+    if (S.exitFocus === 1) { reportHistory(); mp.win.quit(); }
+    else closeExitDialog();
+  }
+
+  // ───────────────────────────── 面板统一关闭 ─────────────────────────────
+  function closeAllPanels() {
+    closeZapping(); closeEpg(); closeSettings(); closeLineMenu(); closeTrackMenu();
+    el.aboutDialog.classList.add('hidden'); el.exitDialog.classList.add('hidden');
+    el.serverDialog.classList.add('hidden');
+    S.activePanel = null;
+  }
+
+  // ───────────────────────────── 公告字幕 ─────────────────────────────
+  function maybeTriggerMarquee() {
+    if (S.announcement && !S.marqueeRunning && !S.authVisible) triggerMarquee();
+  }
+
+  function triggerMarquee() {
+    if (!S.announcement || S.authVisible) return;
+    clearTimeout(S.marqueeHideTimer); clearTimeout(S.marqueeTimer);
+    const bar = el.announcementBar, txt = el.announcementText;
+    txt.textContent = S.announcement;
+    bar.classList.remove('hidden');
+    const ww = window.innerWidth || 1280;
+    const tw = Math.max(txt.scrollWidth || 300, 200);
+    const speed = 30; // px/s
+    const duration = Math.max(25, (ww + tw) / speed);
+    txt.style.setProperty('--start-x', `${ww}px`);
+    txt.style.setProperty('--end-x', `${-tw}px`);
+    txt.style.animation = 'none'; void txt.offsetWidth;
+    txt.style.animation = `marquee ${duration}s linear forwards`;
+    S.marqueeRunning = true;
+    S.marqueeHideTimer = setTimeout(() => {
+      bar.classList.add('hidden');
+      S.marqueeRunning = false;
+      if (S.announcement && S.announcementInterval > 0) {
+        clearTimeout(S.marqueeTimer);
+        S.marqueeTimer = setTimeout(() => { if (!S.authVisible) triggerMarquee(); }, S.announcementInterval * 60 * 1000);
+      }
+    }, duration * 1000);
+  }
+
+  // ───────────────────────────── 时间浮层 / 全局进度条 ─────────────────────────────
+  function updateTimeOverlay() {
+    const mode = S.prefs.time_show_mode || 0;
+    if (mode === 0) { el.timeOverlay.classList.add('hidden'); return; }
+    const now = new Date();
+    const m = now.getMinutes(), s = now.getSeconds();
+    let visible = false, text = '';
+    if (mode === 1) { visible = true; text = `${String(now.getHours()).padStart(2, '0')}:${String(m).padStart(2, '0')}`; }
+    else if (mode === 2) { visible = (m === 59 && s >= 30) || (m === 0 && s <= 30) || S.osdVisible; text = `${String(now.getHours()).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }
+    else if (mode === 3) { visible = (m === 29 && s >= 30) || (m === 30 && s <= 30) || S.osdVisible; text = `${String(now.getHours()).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }
+    if (!visible) { el.timeOverlay.classList.add('hidden'); return; }
+    const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    el.timeDate.textContent = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')} ${weeks[now.getDay()]}`;
+    el.timeClock.textContent = text;
+    el.timeOverlay.classList.remove('hidden');
+  }
+
+  function updateGlobalProgress() {
+    const mode = S.prefs.global_progress_bar || 0;
+    if (mode === 0 || S.authVisible || !S.mainStarted || S.osdVisible) { el.globalProgress.classList.add('hidden'); return; }
+    el.globalProgress.classList.remove('hidden');
+    el.globalProgress.classList.toggle('gp-top', mode === 1);
+    el.globalProgress.classList.toggle('gp-bottom', mode === 2);
+    el.globalProgressFill.style.width = `${currentPercent().toFixed(1)}%`;
+  }
+
+  function startTicker() {
+    if (S.tickTimer) clearInterval(S.tickTimer);
+    S.tickTimer = setInterval(() => {
+      updateTimeOverlay();
+      if (!S.authVisible && S.mainStarted) {
+        if (S.osdVisible) {
+          if (!S.isVod) updateOsdProgress();
+          if (!S.paused) { /* noop */ }
+        }
+        updateGlobalProgress();
+        // 每 60 秒刷新一次当前频道 EPG
+        const now = Date.now();
+        if (now - (S.lastEpgRefresh || 0) > 60000) {
+          S.lastEpgRefresh = now;
+          const ch = currentChannel();
+          if (ch && S.isVod === false) {
+            S.epgCache.delete(ch.name); // 允许刷新
+            loadEpgForChannel(ch, true);
+          }
+        }
+      }
+    }, 1000);
+  }
+
+  // 迷你小窗 UI 状态（与宿主 pip:state 事件 + invoke 返回值双保险同步）
+  function setPipUi(on) {
+    S.pipMode = !!on;
+    document.body.classList.toggle('is-pip', S.pipMode);
+    if (el.pipExit) el.pipExit.classList.toggle('hidden', !S.pipMode);
+    if (S.pipMode) { closeAllPanels(); hideOsd(); }
+    if (S.activePanel === 'settings') renderSettings();
+  }
+  function enterPipMode() {
+    return mp.win.enterPip().then((on) => { setPipUi(!!on); return !!on; }).catch(() => false);
+  }
+  function exitPipMode() {
+    return mp.win.exitPip().then((still) => { if (!still) setPipUi(false); return !still; }).catch(() => false);
+  }
+
+  // 切换全屏：除了等宿主发 window:fullscreen 事件，也直接用返回值同步 body.is-fullscreen 类，双保险。
+  function toggleFullscreenState() {
+    return mp.win.toggleFullscreen().then((fs) => {
+      document.body.classList.toggle('is-fullscreen', !!fs);
+      return !!fs;
+    }).catch(() => false);
+  }
+
+  // ───────────────────────────── 鼠标 ─────────────────────────────
+  function bindUiEvents() {
+    // 鼠标右键：设置菜单（阻止默认右键菜单）
+    window.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      // 未连上服务器（认证页）时也允许打开设置菜单；服务器编辑对话框打开时不切换
+      if (S.activePanel === 'server') return;
+      if (S.pipMode) { toast('迷你小窗：点击右下角“退出小窗”或按 Esc 恢复窗口', 2400); return; }
+      toggleSettings();
+    });
+
+    // 迷你小窗的“退出小窗”按钮
+    if (el.pipExit) {
+      el.pipExit.addEventListener('click', (e) => { e.stopPropagation(); exitPipMode(); });
+    }
+
+    // 左键单击视频区域：显示 OSD / VOD 暂停·播放
+    el.videoLayer.addEventListener('click', (e) => {
+      if (S.authVisible || S.pipMode) return;
+      // 纯鼠标：点面板外的视频区域收起当前面板/菜单
+      if (S.activePanel) { closeAllPanels(); return; }
+      if (isSeekable() && S.osdVisible) { toggleVodPlay(); return; }
+      if (S.osdVisible && !isSeekable()) { showOsd(); return; }
+      showOsd();
+    });
+    el.videoLayer.addEventListener('dblclick', (e) => {
+      if (S.authVisible || S.activePanel) return;
+      if (S.pipMode) { exitPipMode(); return; } // 小窗里双击画面 = 退出小窗
+      toggleFullscreenState();
+    });
+
+    // OSD 按钮
+    el.btnVodPlay.addEventListener('click', (e) => { e.stopPropagation(); toggleVodPlay(); });
+    if (el.osdLineInfo) {
+      el.osdLineInfo.style.cursor = 'pointer';
+      el.osdLineInfo.title = '点击切换线路';
+      el.osdLineInfo.addEventListener('click', (e) => { e.stopPropagation(); if (S.authVisible) return; openLineMenu(); });
+    }
+    el.btnAudio.addEventListener('click', (e) => { e.stopPropagation(); openTrackMenu('audio'); });
+    el.btnSubtitle.addEventListener('click', (e) => { e.stopPropagation(); openTrackMenu('subtitle'); });
+    el.vodSeek.addEventListener('input', () => {
+      if (!isSeekable() || !S.vodDur) return;
+      S.vodSeeking = true;
+      const t = (Number(el.vodSeek.value) / 1000) * S.vodDur;
+      el.vodCur.textContent = formatHMS(t);
+      restartOsdTimer();
+    });
+    el.vodSeek.addEventListener('change', () => {
+      if (!isSeekable() || !S.vodDur) return;
+      const t = (Number(el.vodSeek.value) / 1000) * S.vodDur;
+      S.vodSeeking = false;
+      seekTo(t);
+      restartOsdTimer();
+    });
+
+    // 认证页（未连上服务器）上打开设置菜单时：点设置面板外的区域收起菜单
+    if (el.authScreen) {
+      el.authScreen.addEventListener('click', (e) => {
+        if (S.activePanel === 'settings' && !(e.target.closest && e.target.closest('#settingsMenu'))) closeSettings();
+      }, true);
+    }
+
+    // 认证页按钮
+    el.authDirectBtn.addEventListener('click', () => openServerDialog(true));
+    el.authRetryBtn.addEventListener('click', async () => {
+      if (S.authState && S.authState.type === 'pending') { toast('正在查询审批状态...', 1500); }
+      else {
+        // 立即给出可见反馈：状态文字马上变成“正在重新连接...”，并弹 toast
+        el.authStatus.textContent = '正在重新连接服务器...';
+        el.authSpinner.classList.remove('hidden');
+        toast('正在重新连接服务器...', 1500);
+      }
+      try { await mp.auth.restart(); } catch (e) { log('auth restart failed', e); toast('重试失败，请检查服务器地址', 2200); }
+    });
+    el.authQrUrl.addEventListener('click', () => { if (S.qr.url) mp.app.openExternal(S.qr.url); });
+
+    // 退出对话框
+    el.exitDialog.querySelectorAll('.exit-btn').forEach((b, i) => {
+      b.addEventListener('mouseenter', () => { S.exitFocus = i; renderExitFocus(); });
+      b.addEventListener('click', (e) => { e.stopPropagation(); S.exitFocus = i; activateExit(); });
+    });
+    el.exitDialog.addEventListener('click', (e) => { if (e.target === el.exitDialog) closeExitDialog(); });
+    // 关于
+    el.aboutDialog.addEventListener('click', (e) => { if (e.target === el.aboutDialog) closeAbout(); });
+    // 线路/音轨点击回到面板（阻止事件冒泡）
+    el.lineMenu.addEventListener('click', (e) => { if (e.target === el.lineMenu) closeLineMenu(); });
+    el.trackMenu.addEventListener('click', (e) => { if (e.target === el.trackMenu) closeTrackMenu(); });
+
+    // 服务器对话框
+    el.serverCancel.addEventListener('click', closeServerDialog);
+    el.serverSave.addEventListener('click', saveServerDialog);
+    el.serverInput.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') closeServerDialog(); });
+    el.serverLocation.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') closeServerDialog(); if (e.key === 'Enter') { e.preventDefault(); saveServerDialog(); } });
+
+    // ── 纯鼠标：屏幕左右边缘热区呼出频道列表 / 节目单（全屏同样生效） ──
+    const edgeCanOpen = () => !S.authVisible && S.mainStarted && !S.pipMode;
+    if (el.edgeLeft) el.edgeLeft.addEventListener('mouseenter', () => {
+      if (!edgeCanOpen()) return;
+      if (S.activePanel === 'zapping') return;
+      // 没有面板，或当前开着节目单 → 换成频道列表；设置/线路等菜单不打扰
+      if (S.activePanel && S.activePanel !== 'epg') return;
+      openZapping(false);
+    });
+    if (el.edgeRight) el.edgeRight.addEventListener('mouseenter', () => {
+      if (!edgeCanOpen()) return;
+      if (S.activePanel === 'epg') return;
+      if (S.activePanel && S.activePanel !== 'zapping') return;
+      openEpg();
+    });
+    // 鼠标移入面板：取消键盘模式的自动收起；鼠标离开面板：2 秒后自动收起
+    const armMouseAutoHide = (panelEl, panelName, closeFn) => {
+      panelEl.addEventListener('mouseenter', () => { if (S.activePanel === panelName) clearTimeout(S.panelHideTimer); });
+      panelEl.addEventListener('mouseleave', () => {
+        if (S.activePanel !== panelName) return;
+        clearTimeout(S.panelHideTimer);
+        S.panelHideTimer = setTimeout(() => { if (S.activePanel === panelName) closeFn(); }, PANEL_MOUSE_HIDE_MS);
+      });
+    };
+    armMouseAutoHide(el.zappingMenu, 'zapping', closeZapping);
+    armMouseAutoHide(el.epgMenu, 'epg', closeEpg);
+
+    // OSD 信息栏里的「频道」「节目单」按钮（纯鼠标呼出入口）
+    if (el.btnOsdChannels) el.btnOsdChannels.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (S.authVisible || S.pipMode) return;
+      if (S.activePanel === 'zapping') closeZapping(); else openZapping(false);
+    });
+    if (el.btnOsdEpg) el.btnOsdEpg.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (S.authVisible || S.pipMode) return;
+      if (S.activePanel === 'epg') closeEpg(); else openEpg();
+    });
+    if (el.btnOsdLive) el.btnOsdLive.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (S.authVisible) return;
+      returnToLive();
+    });
+
+    // 鼠标滚轮：直播时换台（上=上一台，下=下一台）；回看/点播时快退/快进 10 秒；面板打开时交给列表自己滚
+    window.addEventListener('wheel', onWheel, { passive: false });
+
+    window.addEventListener('resize', () => { applyScale(); });
+    window.addEventListener('beforeunload', () => { reportHistory(); });
+
+    // 键盘
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+  }
+
+  // ───────────────────────────── 鼠标滚轮 ─────────────────────────────
+  function onWheel(e) {
+    if (S.authVisible || !S.mainStarted || S.pipMode) return;
+    if (S.activePanel) return; // 面板打开时不抢，交给列表自身滚动
+    const dy = Number(e.deltaY) || 0;
+    if (!dy) return;
+    S.wheelAccum += dy;
+    clearTimeout(S.wheelTimer);
+    S.wheelTimer = setTimeout(() => { S.wheelAccum = 0; }, 320);
+    if (Math.abs(S.wheelAccum) < WHEEL_STEP) return;
+    const dir = S.wheelAccum > 0 ? 1 : -1; // 1 = 向下滚
+    S.wheelAccum -= dir * WHEEL_STEP;
+    e.preventDefault();
+    if (isSeekable()) {
+      // 回看/点播：向上滚=快进 10 秒，向下滚=快退 10 秒
+      if (!S.osdVisible) showOsd();
+      const cur = S.vodCur || engine.getTimePos() || 0;
+      seekTo(cur - dir * 10);
+      restartOsdTimer();
+      return;
+    }
+    // 直播：向下滚=下一台，向上滚=上一台
+    switchChannel(dir);
+    if (!S.osdVisible) showOsd(); else { updateOsdBase(); updateOsdEpg(); }
+  }
+
+  // ───────────────────────────── 键盘事件 ─────────────────────────────
+  function onKeyDown(e) {
+    const key = e.key;
+
+    if (key === 'F11') { e.preventDefault(); if (!e.repeat) toggleFullscreenState(); return; }
+    // 认证页（未连上服务器）默认不响应播放器快捷键，但设置菜单/服务器地址对话框打开时照常可用
+    if (S.authVisible && !(S.activePanel === 'settings' || S.activePanel === 'server' || S.activePanel === 'about')) return;
+    // 迷你小窗：Esc/退格 退出小窗恢复原窗口；F10 切换小窗
+    if (S.pipMode) {
+      if (key === 'Escape' || key === 'Backspace') { e.preventDefault(); if (!e.repeat) exitPipMode(); }
+      return;
+    }
+
+    // 正在服务器对话框中：只处理 Esc；如果焦点在文本框内让原生输入正常工作
+    if (S.activePanel === 'server') {
+      if (key === 'Escape') { e.preventDefault(); closeServerDialog(); }
+      return;
+    }
+    if (S.activePanel === 'exit') {
+      if (key === 'ArrowLeft' || key === 'ArrowRight') { e.preventDefault(); S.exitFocus = 1 - S.exitFocus; renderExitFocus(); }
+      else if (key === 'Enter' || key === ' ') { e.preventDefault(); if (!e.repeat) activateExit(); }
+      else if (key === 'Escape' || key === 'Backspace') { e.preventDefault(); closeExitDialog(); }
+      return;
+    }
+    if (S.activePanel === 'about') {
+      if (['Enter', 'Escape', 'Backspace', 'ArrowLeft'].includes(key)) { e.preventDefault(); closeAbout(); }
+      return;
+    }
+    if (S.activePanel === 'line') {
+      const lines = currentChannel() ? getLines(currentChannel()) : [];
+      if (key === 'ArrowUp' || key === 'ArrowDown') { e.preventDefault(); const d = key === 'ArrowUp' ? -1 : 1; S.lineFocus = clamp(S.lineFocus + d, 0, Math.max(0, lines.length - 1)); renderLineMenu(); }
+      else if (key === 'Enter' || key === ' ') { e.preventDefault(); if (!e.repeat) selectLine(S.lineFocus); }
+      else if (['Escape', 'Backspace', 'ArrowLeft', 'ArrowRight'].includes(key)) { e.preventDefault(); closeLineMenu(); }
+      return;
+    }
+    if (S.activePanel === 'track') {
+      const items = S.trackItems || [];
+      if (key === 'ArrowUp' || key === 'ArrowDown') { e.preventDefault(); const d = key === 'ArrowUp' ? -1 : 1; S.trackFocus = clamp(S.trackFocus + d, 0, Math.max(0, items.length - 1)); renderTrackMenu(); }
+      else if (key === 'Enter' || key === ' ') { e.preventDefault(); if (!e.repeat) selectTrack(S.trackFocus); }
+      else if (['Escape', 'Backspace', 'ArrowLeft', 'ArrowRight'].includes(key)) { e.preventDefault(); closeTrackMenu(); }
+      return;
+    }
+    if (S.activePanel === 'settings') {
+      const ae = document.activeElement;
+      if (ae && ae.tagName === 'INPUT' && ae.type === 'range') return; // 让滑块原生响应左右键
+      const n = settingsFocusables.length;
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        e.preventDefault();
+        const d = key === 'ArrowUp' ? -1 : 1;
+        S.settingsFocus = (S.settingsFocus + d + n) % n;
+        renderSettingsFocusOnly();
+        const node = el.settingsList.querySelector('.set-item.focused');
+        if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+      } else if (key === 'ArrowLeft') {
+        e.preventDefault();
+        const it = settingsFocusables[S.settingsFocus];
+        if (it && it.kind === 'slider') adjustSlider(S.settingsFocus, -1); else closeSettings();
+      } else if (key === 'ArrowRight') {
+        e.preventDefault();
+        const it = settingsFocusables[S.settingsFocus];
+        if (it && it.kind === 'slider') adjustSlider(S.settingsFocus, 1);
+      } else if (key === 'Enter' || key === ' ') {
+        e.preventDefault();
+        if (!e.repeat) activateSetting(S.settingsFocus);
+      } else if (key === 'Escape' || key === 'Backspace') {
+        e.preventDefault(); closeSettings();
+      }
+      return;
+    }
+    if (S.activePanel === 'epg') {
+      const n = (S.epgList || []).length;
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        e.preventDefault();
+        if (n) { S.epgFocus = clamp(S.epgFocus + (key === 'ArrowUp' ? -1 : 1), 0, n - 1); renderEpgFocusOnly(); scrollEpgFocusIntoView(); }
+      } else if (key === 'Enter' || key === ' ') {
+        e.preventDefault(); if (!e.repeat) selectEpgProgram(S.epgFocus);
+      } else if (key === 'ArrowRight') {
+        // 节目单显示在屏幕右侧：按 → 才是退出
+        e.preventDefault(); closeEpg();
+      } else if (key === 'ArrowLeft') {
+        // 节目单在最右侧，按 ← 不退出（无动作）
+        e.preventDefault();
+      } else if (key === 'Escape' || key === 'Backspace') {
+        e.preventDefault(); closeEpg();
+      }
+      return;
+    }
+    if (S.activePanel === 'zapping') {
+      resetZapHideTimer();
+      const nG = S.groups.length, nC = S.filtered.length;
+      if (key === 'ArrowUp' || key === 'ArrowDown') {
+        e.preventDefault();
+        const d = key === 'ArrowUp' ? -1 : 1;
+        if (S.zFocus === 'groups') {
+          S.zGroupIndex = clamp(S.zGroupIndex + d, 0, nG - 1);
+          renderGroupList(); scrollGroupIntoView(); scheduleGroupApply();
+        } else {
+          if (!nC) return;
+          S.zChannelIndex = clamp(S.zChannelIndex + d, 0, nC - 1);
+          renderChannelListFocusOnly(); scrollChannelIntoView();
+        }
+      } else if (key === 'ArrowLeft') {
+        e.preventDefault();
+        if (S.zFocus === 'channels') {
+          S.zFocus = 'groups';
+          S.zGroupIndex = Math.max(0, S.groups.findIndex(g => g.id === S.currentGroupId));
+          renderZapping(); scrollGroupIntoView();
+        } else {
+          // 在分组列表中再按左键：收起频道列表
+          closeZapping();
+        }
+      } else if (key === 'ArrowRight') {
+        e.preventDefault();
+        if (S.zFocus === 'groups') {
+          applyGroupFocus(); S.zFocus = 'channels';
+          const ci = S.filtered.findIndex(c => c.id === S.currentChannelId);
+          S.zChannelIndex = ci >= 0 ? ci : S.zChannelIndex;
+          renderZapping(); scrollChannelIntoView();
+        }
+        // 焦点在频道列（最右一级）时 → 不允许再深入：无动作
+      } else if (key === 'Enter' || key === ' ') {
+        e.preventDefault(); if (e.repeat) return;
+        if (S.zFocus === 'groups') {
+          applyGroupFocus(); S.zFocus = 'channels';
+          const ci = S.filtered.findIndex(c => c.id === S.currentChannelId);
+          S.zChannelIndex = ci >= 0 ? ci : 0;
+          renderZapping(); scrollChannelIntoView();
+        } else {
+          const ch = S.filtered[S.zChannelIndex];
+          if (ch) { closeZapping(); playChannel(S.channels.indexOf(ch)); }
+        }
+      } else if (key === 'Escape' || key === 'Backspace') {
+        e.preventDefault(); closeZapping();
+      }
+      return;
+    }
+
+    // ── 无面板（精简键位：空格=信息栏 · ↑↓=换台 · ←=节目单(再按退出) · →=频道列表(在分组列表中再按←收起)）──
+    switch (key) {
+      case 'ArrowUp':
+        e.preventDefault(); if (!e.repeat) switchChannel(S.prefs.reverse_channel_keys ? 1 : -1); break;
+      case 'ArrowDown':
+        e.preventDefault(); if (!e.repeat) switchChannel(S.prefs.reverse_channel_keys ? -1 : 1); break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        if (isSeekable() && S.osdVisible) { if (!S.seekHold) startSeek(-1); }
+        else if (!e.repeat) openEpg();
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        if (isSeekable() && S.osdVisible) { if (!S.seekHold) startSeek(1); }
+        else if (!e.repeat) openZapping(true, true);
+        break;
+      case ' ':
+        if (e.repeat) break;
+        e.preventDefault(); togglePlayStop(); break;
+      case 'Enter':
+        if (e.repeat) break;
+        e.preventDefault(); pressOkShort(); break;
+      case 'Escape': case 'Backspace':
+        e.preventDefault(); if (!e.repeat) handleBack(); break;
+      default:
+        // 数字键换台：直接输入频道号（1.5 秒内连续输入组成多位数，例如 12 → 频道 012）
+        if (/^[0-9]$/.test(key)) {
+          e.preventDefault();
+          if (!e.repeat) handleDigit(key);
+        }
+        break;
+    }
+  }
+
+  function onKeyUp(e) {
+    const key = e.key;
+    if (key === 'ArrowLeft' || key === 'ArrowRight') stopSeek();
+  }
+
+  // 回车键（无面板时）：显示信息栏
+  function pressOkShort() {
+    if (S.authVisible || S.activePanel) return;
+    showOsd();
+  }
+
+  // 空格键（无面板时）：播放 / 停止
+  function togglePlayStop() {
+    if (S.authVisible || S.activePanel) return;
+    const ch = currentChannel();
+    if (!ch) return;
+    if (!S.stopped) {
+      // 停止播放：停掉 mpv 并显示占位画面
+      S.stopped = true;
+      S.playGen++;
+      clearTimeout(S.connectTimer);
+      clearTimeout(S.autoSkipTimer);
+      engine.stop();
+      hideBuffering();
+      el.videoPlaceholder.classList.add('show');
+      S.osdInfoText = '已停止播放（按空格键继续播放）';
+      showOsd();
+      log('stop playback');
+    } else {
+      // 继续播放：重新起播当前频道（回看状态则继续回看）
+      S.stopped = false;
+      S.osdInfoText = S.catchup ? `回看: ${S.catchup.title}` : '连接中...';
+      showOsd();
+      playCurrentLine();
+    }
+  }
+
+  function handleBack() {
+    if (S.osdVisible) { hideOsd(); return; }
+    if (document.body.classList.contains('is-fullscreen')) { toggleFullscreenState(); return; }
+  }
+
+  function handleDigit(d) {
+    if (S.channelInputBuf.length >= 5) S.channelInputBuf = '';
+    S.channelInputBuf += d;
+    el.channelInputText.textContent = S.channelInputBuf;
+    el.channelInput.classList.remove('hidden');
+    clearTimeout(S.channelInputTimer);
+    S.channelInputTimer = setTimeout(submitChannelInput, 1500);
+  }
+
+  function submitChannelInput() {
+    el.channelInput.classList.add('hidden');
+    const num = parseInt(S.channelInputBuf, 10);
+    S.channelInputBuf = '';
+    if (num > 0 && S.channels.length) {
+      const idx = S.channels.findIndex((c, i) => (c.globalIndex != null ? c.globalIndex : i) + 1 === num);
+      if (idx >= 0) { S.currentLineIndex = 0; playChannel(idx); }
+      else { toast(`未找到频道: ${num}`); if (currentChannel()) showOsd(); }
+    }
+  }
+
+  // ───────────────────────────── 偏好应用 ─────────────────────────────
+  function applyPrefs() {
+    applyScale();
+    applyBrightness();
+    engine.setVolume(S.prefs.volume == null ? 100 : S.prefs.volume);
+    updateGlobalProgress();
+    updateTimeOverlay();
+  }
+
+  // 画面亮度 / 画面比例 / 音量 均由 mpv 原生属性实现（见 main.js）
+  function applyBrightness() {
+    engine.setBrightness(clamp(Number(S.prefs.brightness ?? 100), 10, 100));
+  }
+
+  function applyScale() {
+    engine.setScaleMode(S.prefs.scale_mode || 0);
+  }
+
+  // 暴露给自动化测试
+  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el };
+
+  boot().catch((e) => { console.error('boot failed', e); try { el.authStatus.textContent = '初始化失败: ' + (e && e.message || e); } catch (_) { /* ignore */ } });
+})();

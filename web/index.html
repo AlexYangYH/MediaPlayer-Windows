@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https: data: blob:; worker-src 'self' blob:;">
+<title>MediaPlayer</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ═══════════ 视频层 ═══════════ -->
+  <!-- 视频画面由主进程的 mpv 内嵌在下方 shell 窗口中绘制；本透明 UI 窗口只负责叠加层 -->
+  <div id="videoLayer">
+    <div id="videoPlaceholder"><img src="assets/ic_tv.png" alt=""></div>
+  </div>
+
+  <!-- 纯鼠标：屏幕左右边缘热区（鼠标移入即呼出频道列表 / 节目单；全屏同样生效） -->
+  <div id="edgeLeft" class="edge-hot" aria-hidden="true"></div>
+  <div id="edgeRight" class="edge-hot" aria-hidden="true"></div>
+
+  <!-- 全局进度条 -->
+  <div id="globalProgress" class="gp-top"><div id="globalProgressFill"></div></div>
+
+  <!-- 缓冲中 -->
+  <div id="buffering" class="hidden"><div class="spinner"></div><span id="bufferingText">连接中...</span></div>
+
+  <!-- 频道号输入提示 -->
+  <div id="channelInput" class="hidden"><span id="channelInputText"></span></div>
+
+  <!-- 公告字幕 -->
+  <div id="announcementBar" class="hidden"><div id="announcementText"></div></div>
+
+  <!-- 时间浮层 -->
+  <div id="timeOverlay" class="hidden"><div id="timeDate"></div><div id="timeClock"></div></div>
+
+  <!-- ═══════════ OSD 底部信息 ═══════════ -->
+  <div id="osd" class="hidden">
+    <div class="osd-inner">
+      <div class="osd-top">
+        <span id="osdNum">001</span>
+        <img id="osdLogo" class="hidden" alt="">
+        <span id="osdName">频道名称</span>
+        <span id="osdLineInfo" class="osd-lineinfo"></span>
+        <button id="btnOsdChannels" class="osd-pill" tabindex="-1">频道</button>
+        <button id="btnOsdEpg" class="osd-pill" tabindex="-1">节目单</button>
+        <button id="btnOsdLive" class="osd-pill hidden" tabindex="-1">返回直播</button>
+        <span class="osd-spacer"></span>
+        <span id="osdInfo" class="osd-info"></span>
+      </div>
+      <div class="osd-epg-row">
+        <span id="osdEpg" class="osd-epg"></span>
+        <span class="osd-spacer"></span>
+        <span id="osdNextEpg" class="osd-next-epg"></span>
+      </div>
+      <div id="osdProgress"><div id="osdProgressFill"></div></div>
+      <div id="vodControl" class="hidden">
+        <button id="btnVodPlay" class="osd-round-btn" tabindex="-1">❚❚</button>
+        <span id="vodCur">00:00:00</span>
+        <input id="vodSeek" type="range" min="0" max="1000" value="0" tabindex="-1">
+        <span id="vodTotal">00:00:00</span>
+        <button id="btnAudio" class="osd-pill hidden" tabindex="-1">音轨</button>
+        <button id="btnSubtitle" class="osd-pill hidden" tabindex="-1">字幕</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 左侧换台面板 ═══════════ -->
+  <div id="zappingMenu" class="panel left hidden">
+    <div id="groupList" class="group-list"></div>
+    <div class="v-divider"></div>
+    <div id="channelList" class="channel-list"></div>
+  </div>
+
+  <!-- ═══════════ 右侧节目单面板 ═══════════ -->
+  <div id="epgMenu" class="panel right hidden">
+    <div class="panel-title">节目单</div>
+    <div id="epgBody">
+      <div id="epgList"></div>
+      <div id="epgEmpty" class="empty hidden">暂无节目单数据</div>
+      <div id="epgLoading" class="loading-row hidden"><div class="spinner small"></div><span>加载中...</span></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 右侧设置面板 ═══════════ -->
+  <div id="settingsMenu" class="panel right settings hidden">
+    <div class="panel-title">设置</div>
+    <div id="settingsList" class="settings-list"></div>
+    <div class="settings-footer">
+      <div>MediaPlayer <span id="settingsVersion"></span> · Windows 客户端</div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 线路选择 ═══════════ -->
+  <div id="lineMenu" class="modal hidden">
+    <div class="modal-card small-card">
+      <div id="lineMenuTitle" class="modal-title">线路</div>
+      <div id="lineList"></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 音轨 / 字幕选择 ═══════════ -->
+  <div id="trackMenu" class="modal hidden">
+    <div class="modal-card small-card">
+      <div id="trackMenuTitle" class="modal-title">选择音轨</div>
+      <div id="trackList"></div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 退出确认 ═══════════ -->
+  <div id="exitDialog" class="modal hidden">
+    <div class="modal-card exit-card">
+      <div class="modal-title">退出应用</div>
+      <div class="exit-msg">确定要退出媒体播放器吗？</div>
+      <div class="exit-btns">
+        <button class="exit-btn" data-act="cancel" tabindex="-1">取消</button>
+        <button class="exit-btn danger" data-act="quit" tabindex="-1">退出</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 关于本机 ═══════════ -->
+  <div id="aboutDialog" class="modal hidden">
+    <div class="modal-card about-card">
+      <div class="modal-title">关于本机</div>
+      <div id="aboutList" class="about-list"></div>
+      <div class="about-foot">按 回车 / Esc 返回</div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 服务器地址编辑 ═══════════ -->
+  <div id="serverDialog" class="modal hidden">
+    <div class="modal-card server-card">
+      <div class="modal-title">服务器地址</div>
+      <div class="server-hint">每行一个服务器地址（第一个为主服务器，其余为备用服务器）。修改后将重新注册本设备。</div>
+      <textarea id="serverInput" spellcheck="false" placeholder="http://192.168.1.100:9527"></textarea>
+      <input id="serverLocation" type="text" spellcheck="false" placeholder="安装位置备注（可选，例如：客厅电视盒子）">
+      <div id="serverError" class="server-error hidden"></div>
+      <div class="exit-btns">
+        <button id="serverCancel" class="exit-btn" tabindex="-1">取消</button>
+        <button id="serverSave" class="exit-btn danger" tabindex="-1">保存并重连</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ 开机画面 ═══════════ -->
+  <div id="splash" class="hidden">
+    <img id="splashImg" class="hidden" alt="">
+    <video id="splashVideo" class="hidden" muted playsinline></video>
+    <button id="splashSkip" class="splash-skip hidden" tabindex="-1">跳过 <span id="splashSkipSec"></span>s</button>
+  </div>
+
+  <!-- ═══════════ 认证等待页 ═══════════ -->
+  <div id="authScreen">
+    <div class="auth-left">
+      <img src="assets/ic_tv.png" class="auth-logo" alt="">
+      <div class="auth-appname">MediaPlayer</div>
+      <div class="auth-brand">Windows 客户端</div>
+      <div class="auth-status-row"><div id="authSpinner" class="spinner small"></div><span id="authStatus">正在连接服务器...</span></div>
+      <button id="authDirectBtn" class="auth-link" tabindex="-1">直接输入服务器地址</button>
+      <button id="authRetryBtn" class="auth-link" tabindex="-1">立即重试</button>
+    </div>
+    <div id="authQrCard" class="auth-qr-card hidden">
+      <div class="qr-title">扫码配置服务器</div>
+      <img id="authQrImg" alt="配置二维码">
+      <div class="qr-hint">用手机扫描上方二维码配置服务器</div>
+      <div class="qr-or">或访问</div>
+      <div id="authQrUrl" class="qr-url"></div>
+    </div>
+    <div class="auth-version">v<span id="authVersion"></span> · Windows 10/11 x64</div>
+  </div>
+
+  <!-- 迷你小窗模式退出按钮 -->
+  <button id="pipExit" class="hidden" tabindex="-1">退出小窗</button>
+
+  <!-- ═══════════ Toast ═══════════ -->
+  <div id="toast" class="hidden"></div>
+
+</div>
+
+<script src="host.js"></script>
+<script src="player.js"></script>
+<script src="renderer.js"></script>
+</body>
+</html>

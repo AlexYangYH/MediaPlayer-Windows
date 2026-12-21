@@ -1,0 +1,11 @@
+# 构建产物与打包
+/build/
+/dist/
+*.exe
+*.zip
+*.syso
+
+# 日志与临时文件
+*.log
+.DS_Store
+Thumbs.db
