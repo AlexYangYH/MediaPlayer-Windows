@@ -39,15 +39,42 @@ jobs:
           7z x "mpv_dl\$($asset.name)" -ompv_out -y | Out-Null
           $exe = Get-ChildItem mpv_out -Recurse -Filter mpv.exe | Select-Object -First 1
           if (-not $exe) { throw 'mpv.exe not found in archive' }
-          # 放到 build-win.sh 默认查找的位置：<仓库上级>/mediaplayer-windows/resources/mpv/mpv.exe
-          $dst = Join-Path $env:GITHUB_WORKSPACE '..\mediaplayer-windows\resources\mpv'
-          New-Item -ItemType Directory -Force $dst | Out-Null
-          Copy-Item $exe.FullName (Join-Path $dst 'mpv.exe') -Force
-          Get-Item (Join-Path $dst 'mpv.exe') | Select-Object FullName, Length | Format-List
+          Copy-Item $exe.FullName "mpv_dl\mpv.exe" -Force
+          Get-Item "mpv_dl\mpv.exe" | Select-Object FullName, Length | Format-List
 
-      - name: Build package (MediaPlayer.zip)
-        shell: bash
-        run: ./scripts/build-win.sh
+      - name: Build & package (MediaPlayer.zip)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # 1) 图标 + manifest + 版本信息资源
+          $gvi = Join-Path (go env GOPATH) 'bin\goversioninfo.exe'
+          if (-not (Test-Path $gvi)) { throw "goversioninfo not found: $gvi" }
+          Remove-Item rsrc_windows_amd64.syso, resource_windows_*.syso, versioninfo_windows_amd64.syso -ErrorAction SilentlyContinue
+          & $gvi -64 -icon assets/icon.ico -manifest assets/app.manifest -platform-specific versioninfo.json
+          if ($LASTEXITCODE -ne 0) { throw "goversioninfo failed: $LASTEXITCODE" }
+          Move-Item resource_windows_amd64.syso versioninfo_windows_amd64.syso -Force
+          Remove-Item resource_windows_386.syso, resource_windows_arm.syso, resource_windows_arm64.syso -ErrorAction SilentlyContinue
+
+          # 2) 编译 Windows GUI 版 exe
+          $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
+          New-Item -ItemType Directory -Force build | Out-Null
+          go build -trimpath -ldflags "-H windowsgui -s -w" -o build\MediaPlayer.exe .
+          if ($LASTEXITCODE -ne 0) { throw "go build failed: $LASTEXITCODE" }
+          if (-not (Test-Path build\MediaPlayer.exe)) { throw 'build\MediaPlayer.exe not found' }
+          Get-Item build\MediaPlayer.exe | Select-Object FullName, Length | Format-List
+
+          # 3) 组装目录 MediaPlayer/
+          if (Test-Path build\MediaPlayer) { Remove-Item build\MediaPlayer -Recurse -Force }
+          New-Item -ItemType Directory -Force build\MediaPlayer\resources\mpv | Out-Null
+          Copy-Item build\MediaPlayer.exe build\MediaPlayer\MediaPlayer.exe -Force
+          Copy-Item mpv_dl\mpv.exe build\MediaPlayer\resources\mpv\mpv.exe -Force
+          Copy-Item README.md build\MediaPlayer\README.md -Force
+          if (Test-Path ..\mediaplayer-windows\LICENSE) { Copy-Item ..\mediaplayer-windows\LICENSE build\MediaPlayer\LICENSE -Force }
+          Get-ChildItem build\MediaPlayer -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize
+
+          # 4) 打包 zip（python 标准库，deflate 最大压缩）
+          python scripts/make_zip.py
+          if ($LASTEXITCODE -ne 0) { throw "make_zip failed: $LASTEXITCODE" }
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
