@@ -32,7 +32,7 @@
     btnAudio: $('btnAudio'), btnSubtitle: $('btnSubtitle'),
     zappingMenu: $('zappingMenu'), groupList: $('groupList'), channelList: $('channelList'),
     epgMenu: $('epgMenu'), epgList: $('epgList'), epgEmpty: $('epgEmpty'), epgLoading: $('epgLoading'),
-    settingsMenu: $('settingsMenu'), settingsList: $('settingsList'), settingsVersion: $('settingsVersion'),
+    settingsMenu: $('settingsMenu'), settingsList: $('settingsList'), settingsSubEl: $('settingsSub'), settingsVersion: $('settingsVersion'),
     lineMenu: $('lineMenu'), lineMenuTitle: $('lineMenuTitle'), lineList: $('lineList'),
     trackMenu: $('trackMenu'), trackMenuTitle: $('trackMenuTitle'), trackList: $('trackList'),
     exitDialog: $('exitDialog'), aboutDialog: $('aboutDialog'), aboutList: $('aboutList'),
@@ -72,7 +72,8 @@
     epgCache: new Map(), epgList: [], currentEpgPrograms: [], epgLoading: false, epgChannelId: -1,
     activePanel: null,
     zFocus: 'channels', zGroupIndex: 0, zChannelIndex: 0, zGroupTimer: null, zHideTimer: null,
-    epgFocus: 0, settingsFocus: 0, lineFocus: 0, trackFocus: 0, trackType: 'audio', exitFocus: 0,
+    epgFocus: 0, settingsFocus: 0, settingsSub: null, settingsAnchor: null, mouseX: null, mouseY: null,
+    lineFocus: 0, trackFocus: 0, trackType: 'audio', exitFocus: 0,
     settingsItems: [], aboutData: null,
     vodSeeking: false, vodCur: 0, vodDur: 0, seekHold: null, seekTimer: null,
     splashShown: false, splashResolve: null,
@@ -1291,34 +1292,37 @@
     const dec = independent ? mem.decoderMode : (p.decoder_mode || 0);
     const core = independent ? mem.playerCore : (p.player_core || 0);
     const hasCh = !!ch;
+    const onoffOptions = () => [{ label: '关闭', value: false }, { label: '开启', value: true }];
+    const winMode = () => S.pipMode ? 2 : (document.body.classList.contains('is-fullscreen') ? 1 : 0);
     return [
       { section: '播放与画面' },
       { id: 'volume', label: '音量', kind: 'slider', min: 0, max: 100, step: 1, num: () => Number(p.volume == null ? 100 : p.volume), display: (v) => `${v}%`, set: (v) => setPref('volume', v) },
-      { id: 'audio_passthrough', label: '杜比音频', kind: 'cycle', value: () => ONOFF[p.audio_passthrough ? 1 : 0], next: () => !p.audio_passthrough, set: (v) => { setPref('audio_passthrough', v); renderSettings(); replayForOptionChange(); } },
+      { id: 'audio_passthrough', label: '杜比音频', kind: 'choice', options: onoffOptions(), current: () => p.audio_passthrough ? 1 : 0, value: () => ONOFF[p.audio_passthrough ? 1 : 0], set: (v) => { setPref('audio_passthrough', v); renderSettings(); replayForOptionChange(); } },
       { id: 'brightness', label: '画面亮度', kind: 'slider', min: 10, max: 100, step: 2, num: () => Number(p.brightness ?? 100), display: (v) => `${v}%`, set: (v) => setPref('brightness', v) },
-      { id: 'scale', label: '画面比例', kind: 'cycle', value: () => SCALE_NAMES[p.scale_mode] || '原始比例', next: () => SCALE_ORDER[(SCALE_ORDER.indexOf(p.scale_mode || 0) + 1) % SCALE_ORDER.length], set: (v) => { setPref('scale_mode', v); renderSettings(); } },
-      { id: 'decoder', label: '解码模式', kind: 'cycle', value: () => DECODER_NAMES[dec] || '自动识别', next: () => (dec + 1) % 3, set: async (v) => {
+      { id: 'scale', label: '画面比例', kind: 'choice', options: SCALE_ORDER.map((m) => ({ label: SCALE_NAMES[m], value: m })), current: () => Math.max(0, SCALE_ORDER.indexOf(p.scale_mode || 0)), value: () => SCALE_NAMES[p.scale_mode] || '原始比例', set: (v) => { setPref('scale_mode', v); renderSettings(); } },
+      { id: 'decoder', label: '解码模式', kind: 'choice', options: DECODER_NAMES.map((n, i) => ({ label: n, value: i })), current: () => dec, value: () => DECODER_NAMES[dec] || '自动识别', set: async (v) => {
           if (independent) { await mp.memory.updateDecoder(ch.id, v); S.currentMem.decoderMode = v; }
           else await setPref('decoder_mode', v);
           renderSettings();
           replayForOptionChange();
         } },
-      { id: 'core', label: '播放内核', kind: 'cycle', value: () => CORE_NAMES[core] || '自动选择', next: () => (core + 1) % 3, set: async (v) => {
+      { id: 'core', label: '播放内核', kind: 'choice', options: CORE_NAMES.map((n, i) => ({ label: n, value: i })), current: () => core, value: () => CORE_NAMES[core] || '自动选择', set: async (v) => {
           if (independent) { await mp.memory.updateCore(ch.id, v); S.currentMem.playerCore = v; }
           else await setPref('player_core', v);
           renderSettings();
           replayForOptionChange();
         } },
-      { id: 'independent', label: '独立记忆', kind: 'cycle', value: () => independent ? '专属配置' : '跟随系统', next: () => !independent, set: async (on) => {
+      { id: 'independent', label: '独立记忆', kind: 'choice', options: [{ label: '跟随系统', value: false }, { label: '专属配置', value: true }], current: () => independent ? 1 : 0, value: () => independent ? '专属配置' : '跟随系统', set: async (on) => {
           if (!hasCh) { toast('当前没有播放中的频道'); return; }
           await mp.memory.setIndependent(ch.id, on, dec, core);
           S.currentMem = (await mp.memory.get(ch.id)) || {};
           toast(on ? '已为当前频道启用专属配置' : '当前频道已恢复跟随系统');
           renderSettings();
         } },
-      { id: 'window_mode', label: '全屏/画中画', kind: 'cycle',
-        value: () => S.pipMode ? '画中画' : (document.body.classList.contains('is-fullscreen') ? '全屏' : '未开启'),
-        next: () => ((S.pipMode ? 2 : (document.body.classList.contains('is-fullscreen') ? 1 : 0)) + 1) % 3,
+      { id: 'window_mode', label: '全屏/画中画', kind: 'choice',
+        options: [{ label: '未开启', value: 0 }, { label: '全屏', value: 1 }, { label: '画中画', value: 2 }],
+        current: winMode,
+        value: () => ['未开启', '全屏', '画中画'][winMode()],
         set: async (v) => {
           // 0=未开启 1=全屏 2=画中画：按目标状态退出/进入，保持三者互斥
           try {
@@ -1341,12 +1345,12 @@
       { id: 'server', label: '服务器地址', kind: 'action', value: () => S.serverUrl.replace(/^https?:\/\//, ''), act: openServerDialog },
 
       { section: '界面显示' },
-      { id: 'show_channel_logo', label: '显示频道台标', kind: 'cycle', value: () => p.show_channel_logo ? '显示' : '隐藏', next: () => !p.show_channel_logo, set: (v) => { setPref('show_channel_logo', v); updateOsdBase(); renderZappingIfOpen(); renderSettings(); } },
-      { id: 'time_show_mode', label: '时间显示', kind: 'cycle', value: () => TIME_NAMES[p.time_show_mode || 0], next: () => ((p.time_show_mode || 0) + 1) % 4, set: (v) => { setPref('time_show_mode', v); updateTimeOverlay(); renderSettings(); } },
-      { id: 'global_progress_bar', label: '全局进度条显示', kind: 'cycle', value: () => PROGRESS_NAMES[p.global_progress_bar || 0], next: () => ((p.global_progress_bar || 0) + 1) % 3, set: (v) => { setPref('global_progress_bar', v); updateGlobalProgress(); renderSettings(); } },
+      { id: 'show_channel_logo', label: '显示频道台标', kind: 'choice', options: [{ label: '隐藏', value: false }, { label: '显示', value: true }], current: () => p.show_channel_logo ? 1 : 0, value: () => p.show_channel_logo ? '显示' : '隐藏', set: (v) => { setPref('show_channel_logo', v); updateOsdBase(); renderZappingIfOpen(); renderSettings(); } },
+      { id: 'time_show_mode', label: '时间显示', kind: 'choice', options: TIME_NAMES.map((n, i) => ({ label: n, value: i })), current: () => p.time_show_mode || 0, value: () => TIME_NAMES[p.time_show_mode || 0], set: (v) => { setPref('time_show_mode', v); updateTimeOverlay(); renderSettings(); } },
+      { id: 'global_progress_bar', label: '全局进度条显示', kind: 'choice', options: PROGRESS_NAMES.map((n, i) => ({ label: n, value: i })), current: () => p.global_progress_bar || 0, value: () => PROGRESS_NAMES[p.global_progress_bar || 0], set: (v) => { setPref('global_progress_bar', v); updateGlobalProgress(); renderSettings(); } },
 
       { section: '系统' },
-      { id: 'reverse_channel_keys', label: '换台按键反转', kind: 'cycle', value: () => p.reverse_channel_keys ? '开启' : '关闭', next: () => !p.reverse_channel_keys, set: (v) => { setPref('reverse_channel_keys', v); renderSettings(); } },
+      { id: 'reverse_channel_keys', label: '换台按键反转', kind: 'choice', options: onoffOptions(), current: () => p.reverse_channel_keys ? 1 : 0, value: () => p.reverse_channel_keys ? '开启' : '关闭', set: (v) => { setPref('reverse_channel_keys', v); renderSettings(); } },
       { id: 'logs', label: '日志文件', kind: 'action', value: () => '打开 ›', act: async () => {
           try {
             const r = await mp.app.openLogs();
@@ -1362,24 +1366,54 @@
     return S.schema.filter(it => !it.section);
   }
 
-  function openSettings() {
+  function openSettings(px, py) {
     // 未连上服务器（认证页）也能打开设置菜单：面板浮在认证页之上（见 styles.css .settings.on-auth）
     closeAllPanels();
     S.activePanel = 'settings';
     S.settingsFocus = 0;
+    S.settingsSub = null;
+    // 设置菜单跟随鼠标位置弹出：优先用右键时的坐标，键盘/程序打开时用最近一次鼠标位置，都没有则停靠右侧
+    const ax = (typeof px === 'number') ? px : S.mouseX;
+    const ay = (typeof py === 'number') ? py : S.mouseY;
+    S.settingsAnchor = (ax != null && ay != null) ? { x: ax, y: ay } : null;
     el.settingsMenu.classList.toggle('on-auth', !!S.authVisible);
+    el.settingsMenu.classList.toggle('floating', !!S.settingsAnchor);
+    el.settingsMenu.style.left = '';
+    el.settingsMenu.style.top = '';
     el.settingsMenu.classList.remove('hidden');
     renderSettings();
   }
 
   function closeSettings() {
     el.settingsMenu.classList.add('hidden');
+    el.settingsSubEl.classList.add('hidden');
+    el.settingsList.classList.remove('hidden');
+    S.settingsSub = null;
     if (S.activePanel === 'settings') S.activePanel = null;
   }
 
-  function toggleSettings() {
+  function toggleSettings(px, py) {
     if (S.activePanel === 'settings') closeSettings();
-    else openSettings();
+    else openSettings(px, py);
+  }
+
+  // 按鼠标锚点摆放浮动的设置面板：默认在光标右下方弹出，放不下时向左/向上翻转，最后夹在视口内
+  function positionSettingsMenu() {
+    const m = el.settingsMenu;
+    if (!m || m.classList.contains('hidden')) return;
+    if (!S.settingsAnchor) { m.style.left = ''; m.style.top = ''; return; }
+    const gap = 10, margin = 12;
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
+    const w = m.offsetWidth || 400;
+    const h = Math.min(m.offsetHeight || 360, vh - margin * 2);
+    let x = S.settingsAnchor.x + gap;
+    let y = S.settingsAnchor.y + gap;
+    if (x + w > vw - margin) x = S.settingsAnchor.x - w - gap;
+    if (y + h > vh - margin) y = S.settingsAnchor.y - h - gap;
+    x = clamp(x, margin, Math.max(margin, vw - w - margin));
+    y = clamp(y, margin, Math.max(margin, vh - h - margin));
+    m.style.left = `${Math.round(x)}px`;
+    m.style.top = `${Math.round(y)}px`;
   }
 
   let settingsFocusables = [];
@@ -1389,6 +1423,13 @@
     settingsFocusables = S.schema.filter(it => !it.section);
     if (S.settingsFocus >= settingsFocusables.length) S.settingsFocus = settingsFocusables.length - 1;
     if (S.settingsFocus < 0) S.settingsFocus = 0;
+    if (S.settingsSub) {
+      const subIt = settingsFocusables.find(x => x.id === S.settingsSub.id);
+      if (!subIt || subIt.kind !== 'choice') S.settingsSub = null;
+    }
+    if (S.settingsSub) { renderSettingsSub(); return; }
+    el.settingsSubEl.classList.add('hidden');
+    el.settingsList.classList.remove('hidden');
     let fi = -1;
     let html = '';
     S.schema.forEach((it) => {
@@ -1402,7 +1443,8 @@
           <span class="set-slider"><input type="range" min="${it.min}" max="${it.max}" step="${it.step}" value="${v}" data-fi="${fi}" data-sid="${it.id}"><span class="s-val-num" id="sval-${it.id}">${esc(it.display(v))}</span></span>
         </div>`;
       } else {
-        html += `<div class="set-item${it.kind === 'action' ? ' arrow' : ''}${focused ? ' focused' : ''}" data-fi="${fi}">
+        const arrowCls = it.kind === 'action' ? ' arrow' : (it.kind === 'choice' ? ' choice' : '');
+        html += `<div class="set-item${arrowCls}${focused ? ' focused' : ''}" data-fi="${fi}">
           <span class="s-label">${esc(it.label)}</span><span class="s-value">${esc(it.value())}</span>
         </div>`;
       }
@@ -1430,6 +1472,7 @@
     });
     const focusedNode = el.settingsList.querySelector('.set-item.focused');
     if (focusedNode && focusedNode.scrollIntoView) focusedNode.scrollIntoView({ block: 'nearest' });
+    positionSettingsMenu();
   }
 
   function renderSettingsFocusOnly() {
@@ -1437,10 +1480,90 @@
     nodes.forEach((n) => n.classList.toggle('focused', Number(n.dataset.fi) === S.settingsFocus));
   }
 
+  // ── 多选项的下一级列表 ──
+  function currentSettingsSub() {
+    if (!S.settingsSub) return null;
+    const it = settingsFocusables.find(x => x.id === S.settingsSub.id);
+    if (!it || it.kind !== 'choice') { S.settingsSub = null; return null; }
+    return it;
+  }
+
+  function openSettingsSub(it) {
+    const n = it.options ? it.options.length : 0;
+    if (!n) return;
+    S.settingsSub = { id: it.id, focus: clamp(Number(it.current ? it.current() : 0) || 0, 0, n - 1) };
+    el.settingsList.classList.add('hidden');
+    el.settingsSubEl.classList.remove('hidden');
+    renderSettingsSub();
+  }
+
+  function closeSettingsSub() {
+    S.settingsSub = null;
+    el.settingsSubEl.classList.add('hidden');
+    el.settingsList.classList.remove('hidden');
+    renderSettings();
+  }
+
+  function renderSettingsSub() {
+    const it = currentSettingsSub();
+    if (!it) { renderSettings(); return; }
+    const cur = Number(it.current ? it.current() : 0) || 0;
+    let html = `<div class="sub-head"><button class="sub-back" type="button" tabindex="-1" aria-label="返回">‹</button><span class="sub-title">${esc(it.label)}</span></div><div class="sub-list">`;
+    it.options.forEach((op, i) => {
+      const cls = (i === cur ? ' current' : '') + (i === S.settingsSub.focus ? ' focused' : '');
+      html += `<div class="sub-item${cls}" data-oi="${i}"><span class="sub-check">${i === cur ? '✓' : ''}</span><span class="sub-label">${esc(op.label)}</span></div>`;
+    });
+    html += '</div>';
+    el.settingsSubEl.innerHTML = html;
+
+    Array.from(el.settingsSubEl.querySelectorAll('.sub-item')).forEach((node) => {
+      const oi = Number(node.dataset.oi);
+      node.onmouseenter = () => {
+        if (!S.settingsSub) return;
+        S.settingsSub.focus = oi;
+        renderSettingsSubFocusOnly();
+      };
+      node.onclick = (ev) => {
+        ev.stopPropagation();
+        if (!S.settingsSub) return;
+        S.settingsSub.focus = oi;
+        renderSettingsSubFocusOnly();
+        selectSettingsOption(oi);
+      };
+    });
+    const back = el.settingsSubEl.querySelector('.sub-back');
+    if (back) back.onclick = (ev) => { ev.stopPropagation(); closeSettingsSub(); };
+    const fnode = el.settingsSubEl.querySelector('.sub-item.focused');
+    if (fnode && fnode.scrollIntoView) fnode.scrollIntoView({ block: 'nearest' });
+    positionSettingsMenu();
+  }
+
+  function renderSettingsSubFocusOnly() {
+    if (!S.settingsSub) return;
+    el.settingsSubEl.querySelectorAll('.sub-item').forEach((n) => {
+      n.classList.toggle('focused', Number(n.dataset.oi) === S.settingsSub.focus);
+    });
+  }
+
+  async function selectSettingsOption(oi) {
+    const it = currentSettingsSub();
+    if (!it) return;
+    const op = it.options[oi];
+    if (!op) return;
+    const idx = settingsFocusables.indexOf(it);
+    S.settingsSub = null;
+    el.settingsSubEl.classList.add('hidden');
+    el.settingsList.classList.remove('hidden');
+    if (idx >= 0) S.settingsFocus = idx;
+    try { await it.set(op.value); } catch (_) { /* ignore */ }
+    if (!S.settingsSub) renderSettings();
+  }
+
   function activateSetting(i) {
     const it = settingsFocusables[i];
     if (!it) return;
-    if (it.kind === 'cycle') it.set(it.next());
+    if (it.kind === 'choice') openSettingsSub(it);
+    else if (it.kind === 'cycle') it.set(it.next());
     else if (it.kind === 'action') it.act();
     else if (it.kind === 'slider') { /* 滑块用左右键 */ }
   }
@@ -1656,13 +1779,17 @@
 
   // ───────────────────────────── 鼠标 ─────────────────────────────
   function bindUiEvents() {
-    // 鼠标右键：设置菜单（阻止默认右键菜单）
+    // 记录最近一次鼠标位置：设置菜单打开时跟随鼠标位置弹出（键盘/程序呼出时也有落点）
+    window.addEventListener('mousemove', (e) => { S.mouseX = e.clientX; S.mouseY = e.clientY; }, { passive: true });
+    window.addEventListener('resize', () => { if (S.activePanel === 'settings') positionSettingsMenu(); });
+
+    // 鼠标右键：设置菜单（阻止默认右键菜单），在光标处弹出
     window.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       // 未连上服务器（认证页）时也允许打开设置菜单；服务器编辑对话框打开时不切换
       if (S.activePanel === 'server') return;
       if (S.pipMode) { toast('迷你小窗：点击右下角“退出小窗”或按 Esc 恢复窗口', 2400); return; }
-      toggleSettings();
+      toggleSettings(e.clientX, e.clientY);
     });
 
     // 迷你小窗的“退出小窗”按钮
@@ -1874,6 +2001,28 @@
     if (S.activePanel === 'settings') {
       const ae = document.activeElement;
       if (ae && ae.tagName === 'INPUT' && ae.type === 'range') return; // 让滑块原生响应左右键
+      // 下一级选项列表：↑↓ 选、Enter/Space 确认、←/Esc 返回上一级
+      if (S.settingsSub) {
+        const subIt = currentSettingsSub();
+        if (!subIt) { renderSettings(); return; }
+        const nOpt = subIt.options.length;
+        if (key === 'ArrowUp' || key === 'ArrowDown') {
+          e.preventDefault();
+          const d = key === 'ArrowUp' ? -1 : 1;
+          S.settingsSub.focus = (S.settingsSub.focus + d + nOpt) % nOpt;
+          renderSettingsSubFocusOnly();
+          const node = el.settingsSubEl.querySelector('.sub-item.focused');
+          if (node && node.scrollIntoView) node.scrollIntoView({ block: 'nearest' });
+        } else if (key === 'Enter' || key === ' ') {
+          e.preventDefault();
+          if (!e.repeat) selectSettingsOption(S.settingsSub.focus);
+        } else if (key === 'ArrowLeft' || key === 'Escape' || key === 'Backspace') {
+          e.preventDefault(); closeSettingsSub();
+        } else if (key === 'ArrowRight') {
+          e.preventDefault(); // 已在最下一级，→ 不再深入
+        }
+        return;
+      }
       const n = settingsFocusables.length;
       if (key === 'ArrowUp' || key === 'ArrowDown') {
         e.preventDefault();
@@ -1890,6 +2039,7 @@
         e.preventDefault();
         const it = settingsFocusables[S.settingsFocus];
         if (it && it.kind === 'slider') adjustSlider(S.settingsFocus, 1);
+        else if (it && it.kind === 'choice') openSettingsSub(it);
       } else if (key === 'Enter' || key === ' ') {
         e.preventDefault();
         if (!e.repeat) activateSetting(S.settingsFocus);

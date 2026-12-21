@@ -78,8 +78,27 @@ for (let i = 0; i < scaleIdx; i++) await press('ArrowDown');
 const before = await page.evaluate(() => document.querySelector('#settingsList .set-item.focused .s-value').textContent);
 check('焦点在画面比例项', (await page.evaluate(() => document.querySelector('#settingsList .set-item.focused .s-label').textContent)) === '画面比例');
 await press('Enter');
-const after = await page.evaluate(() => ({ v: document.querySelector('#settingsList .set-item.focused .s-value').textContent, mode: window.__MP.S.prefs.scale_mode }));
-check('画面比例切换后实时刷新显示', after.v !== before && after.v === (await page.evaluate((m) => ({ 0: '原始比例', 5: '铺满全屏', 1: '强制16:9', 4: '强制16:10', 3: '强制4:3', 2: '放大裁剪' }[m] || '原始比例'), after.mode)), JSON.stringify({ before, after }));
+const subOpened = await page.evaluate(() => ({
+  subVisible: !document.getElementById('settingsSub').classList.contains('hidden'),
+  subItems: Array.from(document.querySelectorAll('#settingsSub .sub-item .sub-label')).map(n => n.textContent),
+  checked: (document.querySelector('#settingsSub .sub-item.current .sub-label') || {}).textContent
+}));
+check('画面比例 Enter 打开下一级选项列表', subOpened.subVisible && subOpened.subItems.length === 6 && subOpened.subItems.join(',') === '原始比例,铺满全屏,强制16:9,强制16:10,强制4:3,放大裁剪', JSON.stringify(subOpened));
+check('下一级列表勾选当前值', subOpened.checked === before, JSON.stringify({ before, checked: subOpened.checked }));
+await press('ArrowDown');
+await press('Enter');
+await page.waitForTimeout(100);
+const after = await page.evaluate(() => ({
+  v: document.querySelector('#settingsList .set-item.focused .s-value').textContent,
+  mode: window.__MP.S.prefs.scale_mode,
+  subClosed: document.getElementById('settingsSub').classList.contains('hidden')
+}));
+check('下一级列表选中后应用并实时刷新主列表显示', after.subClosed && after.v !== before && after.v === (await page.evaluate((m) => ({ 0: '原始比例', 5: '铺满全屏', 1: '强制16:9', 4: '强制16:10', 3: '强制4:3', 2: '放大裁剪' }[m] || '原始比例'), after.mode)), JSON.stringify({ before, after }));
+// 再打开一次：按 ← 应只返回上一级（设置菜单仍开着）
+await press('Enter');
+await press('ArrowLeft');
+const backState = await page.evaluate(() => ({ panel: window.__MP.S.activePanel, subHidden: document.getElementById('settingsSub').classList.contains('hidden') }));
+check('下一级列表按 ← 返回主列表（不关闭设置）', backState.panel === 'settings' && backState.subHidden, JSON.stringify(backState));
 await press('Escape');
 check('Esc 关闭设置', (await state()).panel === null);
 
@@ -157,6 +176,12 @@ check('↓ 换台', idx1 === (idx0 + 1) % 2 || idx1 !== idx0, `${idx0}->${idx1}`
 await page.mouse.click(640, 360, { button: 'right' });
 await page.waitForTimeout(120);
 check('鼠标右键打开设置', (await state()).panel === 'settings', JSON.stringify(await state()));
+const floatInfo = await page.evaluate(() => {
+  const m = document.getElementById('settingsMenu');
+  const r = m.getBoundingClientRect();
+  return { floating: m.classList.contains('floating'), left: r.left, top: r.top, right: r.right, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight };
+});
+check('设置菜单跟随鼠标在光标处浮动弹出', floatInfo.floating && floatInfo.left >= 0 && floatInfo.top >= 0 && floatInfo.right <= floatInfo.vw && floatInfo.bottom <= floatInfo.vh && Math.abs(floatInfo.left - (640 + 10)) < 40 && Math.abs(floatInfo.top - (360 + 10)) < 40, JSON.stringify(floatInfo));
 await page.mouse.click(640, 360, { button: 'right' });
 await page.waitForTimeout(120);
 check('鼠标右键再次关闭设置', (await state()).panel === null, JSON.stringify(await state()));
@@ -166,12 +191,23 @@ await page.mouse.click(640, 360, { button: 'right' });
 await page.waitForTimeout(120);
 const setText = await page.evaluate(() => document.getElementById('settingsList').innerText);
 check('设置含「全屏/画中画」', setText.includes('全屏/画中画'), setText);
-// 「全屏/画中画」三态循环：未开启 -> 全屏 -> 画中画 -> 未开启。这里模拟当前处于全屏，点一下应切到画中画
+// 「全屏/画中画」多选项：点开进入下一级列表（未开启/全屏/画中画），再点选「画中画」
 await page.evaluate(() => {
   document.body.classList.add('is-fullscreen');
   const items = Array.from(document.querySelectorAll('#settingsList .set-item'));
   const it = items.find(n => n.innerText.includes('全屏/画中画'));
   if (it) it.click();
+});
+await page.waitForTimeout(120);
+const winSub = await page.evaluate(() => ({
+  subVisible: !document.getElementById('settingsSub').classList.contains('hidden'),
+  opts: Array.from(document.querySelectorAll('#settingsSub .sub-item .sub-label')).map(n => n.textContent),
+  checked: (document.querySelector('#settingsSub .sub-item.current .sub-label') || {}).textContent
+}));
+check('「全屏/画中画」点开下一级三选项列表', winSub.subVisible && winSub.opts.join(',') === '未开启,全屏,画中画' && winSub.checked === '全屏', JSON.stringify(winSub));
+await page.evaluate(() => {
+  const opt = Array.from(document.querySelectorAll('#settingsSub .sub-item')).find(n => n.innerText.includes('画中画'));
+  if (opt) opt.click();
 });
 await page.waitForTimeout(250);
 let stPip = await state();

@@ -119,6 +119,7 @@ const (
 	wmSysCommand       = 0x0112
 	wmSetText          = 0x000C
 	wmDPIChanged       = 0x02E0
+	wmNCLButtonDblClk  = 0x00A3
 	wmApp              = 0x8000
 	wmAppEval          = wmApp + 1
 	wmAppClose         = wmApp + 2
@@ -1044,7 +1045,8 @@ func (w *winUI) doEnterPip() bool {
 	if y < wa.top {
 		y = wa.top
 	}
-	newStyle := style &^ (wsThickFrame | wsMaximizeBox | wsMinimizeBox)
+	// 保留 WS_THICKFRAME（可拖动边框手动调整小窗大小），只去掉最大化/最小化按钮
+	newStyle := style &^ (wsMaximizeBox | wsMinimizeBox)
 	pSetWindowLongPtrW.Call(w.hwnd, gwlpStyle, newStyle)
 	pSetWindowPos.Call(w.hwnd, hwndTopmost, uintptr(x), uintptr(y), pw, ph, swpFrameChanged|swpShowWindow)
 	w.pipOn.Store(true)
@@ -1382,11 +1384,20 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmGetMinMaxInfo:
-		if w != nil && !w.fsMode && !w.pipOn.Load() {
+		if w != nil && !w.fsMode {
 			mmi := (*minMaxInfo)(unsafe.Pointer(lParam))
-			mmi.ptMinTrack = point{640, 360}
+			if w.pipOn.Load() {
+				mmi.ptMinTrack = point{320, 180} // 迷你小窗：允许拖得更小
+			} else {
+				mmi.ptMinTrack = point{640, 360}
+			}
 		}
 		return 0
+	case wmNCLButtonDblClk:
+		// 迷你小窗：双击标题栏不最大化/不改变窗口尺寸（小窗大小由用户拖边框决定）
+		if w != nil && w.pipOn.Load() {
+			return 0
+		}
 	case wmSetFocus, wmActivate:
 		if w != nil && w.ctrl != nil {
 			_ = w.ctrl.MoveFocus(0)
