@@ -54,7 +54,11 @@ func pickM3UFile() (string, error) {
 
 	filter := make([]uint16, 0, 96)
 	for _, part := range []string{"M3U 播放列表", "*.m3u;*.m3u8", "所有文件", "*.*"} {
-		filter = append(filter, windows.UTF16FromString(part)...)
+		u, err := windows.UTF16FromString(part)
+		if err != nil {
+			return "", err
+		}
+		filter = append(filter, u...)
 	}
 	filter = append(filter, 0)
 
