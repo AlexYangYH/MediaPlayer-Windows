@@ -1335,6 +1335,7 @@
       if (suffix) badge = `<span class="e-now">${catchupIdx >= 0 ? '回看中' : '正在播出'}</span>`;
       else if (canCatch) badge = `<span class="e-badge">可回看</span>`;
       html += `<div class="epg-item${i === playingIdx ? ' playing' : ''}${i === S.epgFocus ? ' focused' : ''}" data-idx="${i}">
+        <span class="playing-bar"></span>
         <span class="e-time">${esc(hhmm(p.start_time))}</span>
         <span class="e-title">${esc(title + suffix)}</span>${badge}
       </div>`;
@@ -1754,7 +1755,7 @@
     const m = el.settingsMenu;
     if (!m || m.classList.contains('hidden')) return;
     if (!S.settingsAnchor) { m.style.left = ''; m.style.top = ''; return; }
-    const gap = 6, margin = 6;
+    const gap = 3, margin = 3;
     const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
     const w = m.offsetWidth || 400;
     const h = Math.min(m.offsetHeight || 360, vh - margin * 2);
@@ -1902,7 +1903,7 @@
     if (!f || f.classList.contains('hidden')) return;
     const a = S.settingsFlyoutAnchor;
     if (!a) return;
-    const gap = 6, margin = 6;
+    const gap = 3, margin = 3;
     const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
     const w = f.offsetWidth || 200;
     const h = Math.min(f.offsetHeight || 200, vh - margin * 2);
