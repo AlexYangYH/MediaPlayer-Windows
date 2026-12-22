@@ -96,7 +96,8 @@
       prefs: { ...DEFAULT_PREFS },
       channelMemory: {},
       lastChannelId: -1,
-      lastGroupId: -1
+      lastGroupId: -1,
+      m3uSource: ''
     };
   }
 
@@ -474,6 +475,7 @@
     }
     clearAuthTimers();
     config.clientStatus = 'approved';
+    config.m3uSource = '';
     saveConfig(true);
     startHeartbeat();
     setAuthState({
@@ -565,6 +567,7 @@
     const list = Array.isArray(urls) && urls.length ? urls.map(formatUrl).filter(isValidHttpUrl) : parseMultipleUrls(input);
     if (!list.length) return { ok: false, error: '请输入有效的服务器地址（http:// 或 https://）' };
     config.deviceLocation = (location || '').trim();
+    config.m3uSource = '';
     config.serverUrl = list[0];
     config.serverUrls = list;
     config.accessToken = '';
@@ -585,6 +588,22 @@
   // 画中画（小窗）功能已移除：最小化就是普通最小化，不再把窗口缩成小窗。
   function syncPipEnabled() {}
 
+  // ───────────────────────────── M3U 播放列表模式 ─────────────────────────────
+  // config.m3uSource 非空表示当前处于 M3U 模式：跳过服务器认证/心跳，直接加载该本地文件或订阅链接。
+  function enterM3UMode(source) {
+    clearAuthTimers();
+    authEpoch++;
+    config.m3uSource = String(source || '').trim();
+    saveConfig(true);
+    setAuthState({ type: 'm3u', source: config.m3uSource, showQr: false });
+  }
+
+  function leaveM3UToServer() {
+    config.m3uSource = '';
+    saveConfig(true);
+    startAuthFlow();
+  }
+
   let hasPlay = false;
 
   // ───────────────────────────── 初始化 ─────────────────────────────
@@ -603,6 +622,7 @@
     };
     if (!Array.isArray(config.serverUrls)) config.serverUrls = [];
     if (!config.deviceId) config.deviceId = uuid();
+    if (typeof config.m3uSource !== 'string') config.m3uSource = '';
     if (!loaded) saveConfig(true);
     syncPipEnabled();
   })();
@@ -705,6 +725,41 @@
       }
     },
 
+    m3u: {
+      pickFile: async () => {
+        try { return await invoke('m3u:pick-file'); } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      },
+      load: async (source) => {
+        await ready;
+        const src = String(source || '').trim();
+        if (!src) return { ok: false, error: '未指定 M3U 来源' };
+        if (/^https?:\/\//i.test(src)) {
+          try {
+            const r = await invoke('http:request', { url: src, method: 'GET', timeoutMs: 20000 });
+            if (!r || !r.ok) return { ok: false, error: (r && r.error) || ('HTTP ' + ((r && r.status) || 0)) };
+            return { ok: true, text: r.text || '', source: src };
+          } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+        }
+        try {
+          const r = await invoke('m3u:read-file', src);
+          return (r && typeof r === 'object') ? r : { ok: false, error: '读取失败' };
+        } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      },
+      getSource: async () => { await ready; return config.m3uSource || ''; },
+      start: async (source) => {
+        await ready;
+        const src = String(source || '').trim();
+        if (!src) return { ok: false, error: '请输入 M3U 地址或选择本地文件' };
+        enterM3UMode(src);
+        return { ok: true, source: src };
+      },
+      clear: async () => {
+        await ready;
+        leaveM3UToServer();
+        return { ok: true };
+      }
+    },
+
     auth: {
       getState: () => lastAuthState,
       restart: () => { startAuthFlow(); return { ok: true }; },
@@ -770,5 +825,9 @@
 
   window.mp = mpObj;
 
-  ready.then(() => { startAuthFlow(); }).catch(e => console.error('[host] init failed', e));
+  ready.then(() => {
+    // 记住上次的 M3U 源：下次启动自动加载，不再走服务器认证
+    if (config.m3uSource) enterM3UMode(config.m3uSource);
+    else startAuthFlow();
+  }).catch(e => console.error('[host] init failed', e));
 })();

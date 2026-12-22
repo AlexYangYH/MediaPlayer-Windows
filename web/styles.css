@@ -19,7 +19,7 @@
   --glass-divider: rgba(255, 255, 255, 0.08);
   --glass-shadow: 0 18px 50px rgba(0, 0, 0, 0.50), 0 2px 8px rgba(0, 0, 0, 0.30);
   --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.035);
-  --radius-panel: 20px;
+  --radius-panel: 18px;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -113,8 +113,8 @@ html, body {
 
 /* ───────────── OSD ───────────── */
 #osd {
-  position: absolute; left: 16px; right: 16px; bottom: 14px; z-index: 35;
-  padding: 16px 26px 14px;
+  position: absolute; left: 10px; right: 10px; bottom: 8px; z-index: 35;
+  padding: 12px 22px 12px;
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-panel);
@@ -155,7 +155,7 @@ html, body {
 
 /* ───────────── 面板通用 ───────────── */
 .panel {
-  position: absolute; top: 12px; bottom: 12px; z-index: 50;
+  position: absolute; top: 6px; bottom: 6px; z-index: 50;
   background: var(--glass-bg);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-panel);
@@ -164,8 +164,8 @@ html, body {
   display: flex; flex-direction: column;
   animation: panelIn .2s cubic-bezier(.2, .8, .2, 1);
 }
-.panel.left { left: 12px; width: 46%; min-width: 520px; max-width: 820px; flex-direction: row; transform-origin: left center; }
-.panel.right { right: 12px; width: 440px; max-width: 46%; transform-origin: right center; }
+.panel.left { left: 6px; width: 46%; min-width: 520px; max-width: 820px; flex-direction: row; transform-origin: left center; }
+.panel.right { right: 6px; width: 440px; max-width: 46%; transform-origin: right center; }
 .panel.right.settings { width: 400px; }
 /* 认证页（未连上服务器）上打开的设置菜单：浮在认证页(z-index 80)之上，但低于对话框(z-index 85) */
 .panel.settings.on-auth { z-index: 84; }
@@ -241,9 +241,11 @@ html, body {
 .epg-item .e-badge { flex: none; font-size: 11px; color: var(--accent); border: 1px solid rgba(0, 212, 170, 0.5); border-radius: 4px; padding: 1px 5px; }
 .epg-item .e-now { flex: none; font-size: 11px; color: #04222a; background: var(--accent); border-radius: 4px; padding: 1px 6px; font-weight: 700; }
 #epgMenu .panel-title { padding: 14px 18px 10px; font-size: 20px; }
-.epg-item.playing { border-left-color: var(--accent); }
+.epg-item.playing { background: var(--channel-playing); border-left-color: var(--accent); }
+.epg-item.playing .e-time { color: var(--accent); }
 .epg-item.playing .e-title { color: #fff; font-weight: 700; }
-.epg-item.focused { background: var(--channel-focus); }
+.epg-item.focused { background: var(--channel-focus); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+.epg-item.focused.playing { background: rgba(0, 212, 170, 0.2); box-shadow: inset 0 0 0 1px rgba(0, 212, 170, 0.3); }
 .epg-item.active-catchup { border-left-color: var(--warn); }
 .epg-item.active-catchup .e-title { color: var(--warn); }
 .loading-row { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 40px; color: var(--text-secondary); font-size: 16px; }
@@ -312,7 +314,7 @@ html, body {
 /* 多选项的侧边选项浮层：悬停/点击设置条目时贴着设置面板左/右侧弹出 */
 .settings-flyout {
   position: fixed; z-index: 88; min-width: 188px; max-width: 256px;
-  max-height: calc(100vh - 24px); overflow-y: auto;
+  max-height: calc(100vh - 12px); overflow-y: auto;
   padding: 4px 6px 6px;
   background: var(--glass-bg-strong);
   border: 1px solid var(--glass-border);
@@ -395,6 +397,15 @@ html, body {
 /* 认证页上的“服务器地址”对话框：必须显示在认证页之上（.modal z-index 85 > #authScreen 80） */
 #authScreen ~ .modal, .modal { pointer-events: auto; }
 #serverDialog .server-card { width: 560px; max-width: 88vw; }
+#m3uDialog .server-card { width: 560px; max-width: 88vw; }
+#m3uInput {
+  width: 100%; background: rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px;
+  color: var(--text-primary); font-size: 15px; padding: 11px 12px; outline: none; font-family: Consolas, "Microsoft YaHei", monospace;
+}
+#m3uDialog .exit-btns { flex-wrap: wrap; gap: 10px; }
+#m3uDialog .exit-btn { font-size: 15px; padding: 10px 12px; }
+#m3uDialog .server-error { margin-bottom: 8px; }
+
 
 /* ───────────── 认证等待页 ───────────── */
 #authScreen {
@@ -436,7 +447,7 @@ html, body {
 body:has(.panel:not(.hidden)) #osd { visibility: hidden; }
 
 /* 全屏时的细节 */
-body.is-fullscreen #osd { padding-bottom: 14px; }
+body.is-fullscreen #osd { padding-bottom: 10px; }
 /* ───────────── 迷你小窗（PIP） ───────────── */
 body.is-pip #pipExit { right: 12px; bottom: 12px; padding: 7px 14px; font-size: 13px; }
 body.is-pip #osd, body.is-pip #zappingMenu, body.is-pip #epgMenu, body.is-pip #settingsMenu,

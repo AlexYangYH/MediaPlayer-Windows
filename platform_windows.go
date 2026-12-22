@@ -382,6 +382,7 @@ func run() {
 	}
 	h.logLine("INFO", "Shell", "=== MediaPlayer "+AppVersion+" (Go + WebView2, build r19) starting, configDir="+configDir())
 	w.createShellWindow()
+	setMainHwndForDialog(w.hwnd)
 	h.mpv.setWinHandle(strconv.FormatUint(uint64(w.hwnd), 10))
 	w.setStatus("MediaPlayer 正在启动界面…", "")
 	// 先显示窗口再创建 WebView2（与 go-webview2 官方示例顺序一致：窗口隐藏时创建的控制器在部分系统上不渲染）

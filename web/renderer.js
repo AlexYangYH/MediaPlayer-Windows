@@ -38,10 +38,12 @@
     exitDialog: $('exitDialog'), aboutDialog: $('aboutDialog'), aboutList: $('aboutList'),
     serverDialog: $('serverDialog'), serverInput: $('serverInput'), serverLocation: $('serverLocation'),
     serverError: $('serverError'), serverCancel: $('serverCancel'), serverSave: $('serverSave'),
+    m3uDialog: $('m3uDialog'), m3uInput: $('m3uInput'), m3uError: $('m3uError'), m3uPick: $('m3uPick'),
+    m3uServerBtn: $('m3uServerBtn'), m3uCancel: $('m3uCancel'), m3uOk: $('m3uOk'),
     splash: $('splash'), splashImg: $('splashImg'), splashVideo: $('splashVideo'), splashSkip: $('splashSkip'), splashSkipSec: $('splashSkipSec'),
     authScreen: $('authScreen'), authStatus: $('authStatus'), authSpinner: $('authSpinner'),
     authQrCard: $('authQrCard'), authQrImg: $('authQrImg'), authQrUrl: $('authQrUrl'),
-    authVersion: $('authVersion'), authDirectBtn: $('authDirectBtn'), authRetryBtn: $('authRetryBtn'),
+    authVersion: $('authVersion'), authDirectBtn: $('authDirectBtn'), authRetryBtn: $('authRetryBtn'), authM3uBtn: $('authM3uBtn'),
     toast: $('toast'), pipExit: $('pipExit')
   };
 
@@ -85,6 +87,7 @@
     paused: false, replayTimer: null,
     stopped: false, // 空格键“停止播放”后的状态（再按一次恢复播放）
     pipMode: false, // 迷你小窗模式
+    m3uMode: false, m3uSource: '', m3uLoading: false, // M3U 播放列表模式（本地文件 / 订阅链接）
     panelHideTimer: null, // 鼠标离开面板后的自动收起定时器
     wheelAccum: 0, wheelTimer: null // 鼠标滚轮累计/防抖
   };
@@ -231,6 +234,13 @@
   async function onAuthState(state) {
     if (!state) return;
     S.authState = state;
+    if (state.type === 'm3u') {
+      S.authData = null;
+      S.clientId = 0;
+      hideAuthScreen();
+      await startM3U(state.source || '');
+      return;
+    }
     if (state.type === 'success') {
       S.authData = state.data;
       S.clientId = state.data.clientId || 0;
@@ -243,6 +253,7 @@
 
   function showAuthScreen(state) {
     S.authVisible = true; S.mainStarted = false;
+    S.m3uMode = false; S.m3uLoading = false;
     stopPlaybackAndTimers();
     closeAllPanels();
     hideOsd(); hideBuffering();
@@ -279,6 +290,7 @@
   async function startMain(data) {
     if (S.mainStarted) stopPlaybackAndTimers();
     S.mainStarted = true;
+    S.m3uMode = false; S.m3uSource = '';
     S.groups = []; S.groupChannels.clear(); S.channels = []; S.filtered = [];
     S.currentIndex = -1; S.currentChannelId = -1; S.currentLineIndex = 0; S.currentMem = null;
     S.currentEpgPrograms = []; S.epgList = []; S.epgCache.clear();
@@ -295,6 +307,148 @@
 
     triggerMarquee();
     await loadData();
+  }
+
+  // ───────────────────────────── M3U 播放列表模式 ─────────────────────────────
+  // 解析 M3U/M3U8 文本：#EXTINF 的频道名、tvg-logo、group-title，以及其后的流地址（支持 #EXTGRP）
+  function parseM3UText(text) {
+    const src = String(text || '').replace(/^\uFEFF/, '');
+    const out = [];
+    let meta = null;
+    const lines = src.split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (line.startsWith('#')) {
+        if (/^#EXTINF:/i.test(line)) {
+          const body = line.slice(line.indexOf(':') + 1);
+          const comma = body.lastIndexOf(',');
+          const attrsPart = comma >= 0 ? body.slice(0, comma) : body;
+          const title = comma >= 0 ? body.slice(comma + 1).trim() : '';
+          const attr = {};
+          const re = /([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"/g;
+          let m;
+          while ((m = re.exec(attrsPart))) attr[m[1].toLowerCase()] = m[2];
+          meta = {
+            name: title || attr['tvg-name'] || '',
+            logo: (attr['tvg-logo'] || '').trim(),
+            group: (attr['group-title'] || '').trim(),
+            tvgId: (attr['tvg-id'] || '').trim()
+          };
+        } else if (/^#EXTGRP:/i.test(line) && meta) {
+          meta.group = line.slice(line.indexOf(':') + 1).trim();
+        }
+        continue;
+      }
+      const url = line;
+      if (!/^(https?|rtmp|rtsp|rtp|udp|mms|mmsh|file):/i.test(url)) { meta = null; continue; }
+      const info = meta || { name: '', logo: '', group: '', tvgId: '' };
+      let name = (info.name || '').trim();
+      if (!name) {
+        try { name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); } catch (_) { name = ''; }
+        if (!name) name = '频道 ' + (out.length + 1);
+      }
+      out.push({
+        name,
+        logo: info.logo || '',
+        group: (info.group || '').trim() || '默认分组',
+        url,
+        tvgId: info.tvgId || ''
+      });
+      meta = null;
+    }
+    return out;
+  }
+
+  function guessStreamType(url) {
+    const p = String(url || '').split('?')[0].toLowerCase();
+    if (/\.m3u8?$/.test(p)) return 'hls';
+    if (/\.flv$/.test(p)) return 'flv';
+    if (/\.ts$/.test(p)) return 'ts';
+    if (/\.mp4$/.test(p) || /\.mkv$/.test(p)) return '';
+    return '';
+  }
+
+  async function startM3U(source) {
+    stopPlaybackAndTimers();
+    S.m3uMode = true; S.m3uSource = source || ''; S.m3uLoading = false;
+    S.mainStarted = true; S.authVisible = false;
+    S.groups = []; S.groupChannels.clear(); S.channels = []; S.filtered = [];
+    S.currentIndex = -1; S.currentChannelId = -1; S.currentLineIndex = 0; S.currentMem = null;
+    S.currentEpgPrograms = []; S.epgList = []; S.epgChannelId = -1; S.epgCache.clear();
+    S.catchup = null; S.coreRetryLevel = 0; S.skipCount = 0; S.userSwitched = false;
+    S.announcement = '';
+    clearTimeout(S.marqueeTimer); clearTimeout(S.marqueeHideTimer);
+    el.announcementBar.classList.add('hidden'); S.marqueeRunning = false;
+    S.splashShown = true; // M3U 模式不播服务器开机画面
+    el.splash.classList.add('hidden');
+    closeAllPanels();
+    hideAuthScreen();
+    el.videoPlaceholder.classList.add('show');
+    showBuffering('正在加载 M3U 播放列表...');
+    await loadM3U(source);
+  }
+
+  async function loadM3U(source) {
+    S.m3uLoading = true;
+    let r = null;
+    try { r = await mp.m3u.load(source); } catch (e) { r = { ok: false, error: String((e && e.message) || e) }; }
+    S.m3uLoading = false;
+    if (!S.m3uMode || S.m3uSource !== source) return false;
+    if (!r || !r.ok) {
+      const msg = (r && r.error) || '无法读取 M3U 播放列表';
+      hideBuffering();
+      el.videoPlaceholder.classList.add('show');
+      S.osdInfoText = '';
+      toast(`M3U 加载失败：${msg}`, 4200);
+      log('m3u load failed', msg);
+      return false;
+    }
+    const entries = parseM3UText(r.text || '');
+    if (!entries.length) {
+      hideBuffering();
+      el.videoPlaceholder.classList.add('show');
+      toast('M3U 播放列表中没有可用频道', 3600);
+      log('m3u empty', source);
+      return false;
+    }
+    const groupOrder = [];
+    const groupIdByTitle = new Map();
+    for (const e of entries) {
+      if (!groupIdByTitle.has(e.group)) {
+        const gid = groupOrder.length + 1;
+        groupIdByTitle.set(e.group, gid);
+        groupOrder.push({ id: gid, name: e.group });
+      }
+    }
+    S.groups = [{ id: 0, name: '全部' }, ...groupOrder];
+    const list = entries.map((e, i) => {
+      const st = guessStreamType(e.url);
+      return {
+        id: i + 1,
+        name: e.name,
+        group_id: groupIdByTitle.get(e.group) || 1,
+        globalIndex: i,
+        logo: e.logo || '',
+        stream_url: e.url,
+        stream_type: st,
+        support_catchup: false,
+        lines: [{ stream_url: e.url, stream_type: st, content_type: '', user_agent: '', custom_headers: '', support_catchup: false, catchup_days: 0 }]
+      };
+    });
+    S.groupChannels.clear();
+    for (const g of groupOrder) S.groupChannels.set(g.id, list.filter(c => c.group_id === g.id));
+    rebuildChannels();
+    const priority = groupOrder.find(g => g.id === S.lastGroupId) || groupOrder[0];
+    S.currentGroupId = priority.id;
+    refilter();
+    let target = S.pendingLastChannelId >= 0 ? S.channels.findIndex(c => c.id === S.pendingLastChannelId) : -1;
+    if (target < 0) target = 0;
+    S.pendingLastChannelId = -1;
+    hideBuffering();
+    toast(`已加载 M3U：${entries.length} 个频道 / ${groupOrder.length} 个分组`, 2400);
+    await playChannel(target);
+    return true;
   }
 
   function stopPlaybackAndTimers() {
@@ -725,6 +879,7 @@
     S.playStartTs = 0;
     const ch = currentChannel();
     if (!ch || dur < 1) return;
+    if (S.m3uMode) return; // M3U 模式无服务器，不上报观看历史
     const lastPos = Math.round(engine.getTimePos() || 0);
     mp.api('history', { method: 'POST', body: { channel_id: ch.id, duration: dur, last_pos: lastPos, client_id: S.clientId || 0 } }).catch(() => {});
   }
@@ -905,6 +1060,13 @@
 
   async function loadEpgForChannel(ch, silent) {
     if (!ch) return;
+    if (S.m3uMode) {
+      // M3U 模式没有服务器 EPG
+      if (S.currentChannelId === ch.id) S.currentEpgPrograms = [];
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgList = []; S.epgLoading = false; renderEpg(); }
+      updateOsdEpg();
+      return;
+    }
     const cached = cachedEpg(ch.name);
     if (cached) {
       if (ch.id === S.currentChannelId) S.currentEpgPrograms = cached;
@@ -941,6 +1103,11 @@
     S.epgChannelId = ch.id;
     S.epgFocus = 0;
     el.epgMenu.classList.remove('hidden');
+    if (S.m3uMode) {
+      S.epgList = []; S.epgLoading = false;
+      renderEpg();
+      return;
+    }
     const cached = cachedEpg(ch.name);
     if (cached) {
       S.epgList = cached; S.epgLoading = false;
@@ -1342,6 +1509,12 @@
 
       { section: '网络' },
       { id: 'network_cache_ms', label: '网络缓存时长', kind: 'slider', min: 0, max: 100, step: 1, num: () => Number(p.network_cache_ms) || 0, display: (v) => v === 0 ? '自动' : `${v * 50} ms`, set: (v) => { setPref('network_cache_ms', v); replayForOptionChange(900); } },
+      { id: 'm3u_source', label: 'M3U 播放列表', kind: 'action', value: () => {
+          if (!S.m3uMode) return '未启用';
+          const src = String(S.m3uSource || '');
+          const shown = /^https?:\/\//i.test(src) ? src.replace(/^https?:\/\//i, '') : src;
+          return shown.length > 26 ? shown.slice(0, 25) + '…' : (shown || '已启用');
+        }, act: () => openM3UDialog(true) },
       { id: 'server', label: '服务器地址', kind: 'action', value: () => S.serverUrl.replace(/^https?:\/\//, ''), act: openServerDialog },
 
       { section: '界面显示' },
@@ -1400,7 +1573,7 @@
     const m = el.settingsMenu;
     if (!m || m.classList.contains('hidden')) return;
     if (!S.settingsAnchor) { m.style.left = ''; m.style.top = ''; return; }
-    const gap = 10, margin = 12;
+    const gap = 6, margin = 6;
     const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
     const w = m.offsetWidth || 400;
     const h = Math.min(m.offsetHeight || 360, vh - margin * 2);
@@ -1548,7 +1721,7 @@
     if (!f || f.classList.contains('hidden')) return;
     const a = S.settingsFlyoutAnchor;
     if (!a) return;
-    const gap = 8, margin = 12;
+    const gap = 6, margin = 6;
     const vw = window.innerWidth || 1280, vh = window.innerHeight || 720;
     const w = f.offsetWidth || 200;
     const h = Math.min(f.offsetHeight || 200, vh - margin * 2);
@@ -1705,6 +1878,67 @@
     toast('服务器已保存，正在重新连接...');
   }
 
+  // ───────────────────────────── M3U 播放列表编辑 ─────────────────────────────
+  let m3uDialogFromSettings = false;
+  function openM3UDialog(fromSettings) {
+    closeSettingsFlyout();
+    m3uDialogFromSettings = (typeof fromSettings === 'boolean') ? fromSettings : (S.activePanel === 'settings');
+    el.m3uInput.value = S.m3uSource || '';
+    el.m3uError.classList.add('hidden');
+    el.m3uServerBtn.classList.toggle('hidden', !S.m3uMode);
+    el.m3uDialog.classList.remove('hidden');
+    S.activePanel = 'm3u';
+    setTimeout(() => { try { el.m3uInput.focus(); el.m3uInput.select(); } catch (_) { /* ignore */ } }, 30);
+  }
+  function closeM3UDialog() {
+    el.m3uDialog.classList.add('hidden');
+    try { el.m3uInput.blur(); } catch (_) { /* ignore */ }
+    if (m3uDialogFromSettings) {
+      S.activePanel = 'settings';
+      el.settingsMenu.classList.toggle('on-auth', !!S.authVisible);
+      el.settingsMenu.classList.remove('hidden');
+      renderSettings();
+    } else {
+      S.activePanel = null;
+    }
+  }
+  function m3uShowError(msg) {
+    el.m3uError.textContent = msg;
+    el.m3uError.classList.remove('hidden');
+  }
+  async function saveM3UDialog() {
+    const src = el.m3uInput.value.trim();
+    if (!src) { m3uShowError('请输入 M3U 订阅链接，或点击「选择本地文件」'); return; }
+    const isUrl = /^https?:\/\//i.test(src);
+    const isPath = /^[A-Za-z]:[\\/]/.test(src) || /^\\\\/.test(src) || src.startsWith('/');
+    if (!isUrl && !isPath) { m3uShowError('请输入 http(s):// 开头的订阅链接，或本地文件路径'); return; }
+    el.m3uOk.disabled = true;
+    try {
+      const r = await mp.m3u.start(src);
+      if (!r || !r.ok) { m3uShowError((r && r.error) || '保存失败'); return; }
+      el.m3uDialog.classList.add('hidden');
+      try { el.m3uInput.blur(); } catch (_) { /* ignore */ }
+      S.activePanel = null;
+    } catch (e) {
+      m3uShowError(String((e && e.message) || e));
+    } finally {
+      el.m3uOk.disabled = false;
+    }
+  }
+  async function pickM3UFile() {
+    try {
+      const r = await mp.m3u.pickFile();
+      if (r && r.ok && r.path) { el.m3uError.classList.add('hidden'); el.m3uInput.value = r.path; }
+      else if (r && r.error) m3uShowError(r.error);
+    } catch (e) { m3uShowError(String((e && e.message) || e)); }
+  }
+  async function switchToServerMode() {
+    el.m3uDialog.classList.add('hidden');
+    try { el.m3uInput.blur(); } catch (_) { /* ignore */ }
+    S.activePanel = null;
+    try { await mp.m3u.clear(); } catch (_) { /* ignore */ }
+  }
+
   // ───────────────────────────── 退出确认 ─────────────────────────────
   function openExitDialog() {
     if (S.authVisible) return;
@@ -1731,6 +1965,7 @@
     closeZapping(); closeEpg(); closeSettings(); closeLineMenu(); closeTrackMenu();
     el.aboutDialog.classList.add('hidden'); el.exitDialog.classList.add('hidden');
     el.serverDialog.classList.add('hidden');
+    if (el.m3uDialog) el.m3uDialog.classList.add('hidden');
     S.activePanel = null;
   }
 
@@ -1913,6 +2148,7 @@
 
     // 认证页按钮
     el.authDirectBtn.addEventListener('click', () => openServerDialog(true));
+    if (el.authM3uBtn) el.authM3uBtn.addEventListener('click', () => openM3UDialog(false));
     el.authRetryBtn.addEventListener('click', async () => {
       if (S.authState && S.authState.type === 'pending') { toast('正在查询审批状态...', 1500); }
       else {
@@ -1936,6 +2172,20 @@
     // 线路/音轨点击回到面板（阻止事件冒泡）
     el.lineMenu.addEventListener('click', (e) => { if (e.target === el.lineMenu) closeLineMenu(); });
     el.trackMenu.addEventListener('click', (e) => { if (e.target === el.trackMenu) closeTrackMenu(); });
+
+    // M3U 播放列表对话框
+    if (el.m3uDialog) {
+      el.m3uCancel.addEventListener('click', closeM3UDialog);
+      el.m3uOk.addEventListener('click', saveM3UDialog);
+      el.m3uPick.addEventListener('click', pickM3UFile);
+      el.m3uServerBtn.addEventListener('click', switchToServerMode);
+      el.m3uInput.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') closeM3UDialog();
+        else if (e.key === 'Enter') { e.preventDefault(); saveM3UDialog(); }
+      });
+      el.m3uDialog.addEventListener('click', (e) => { if (e.target === el.m3uDialog) closeM3UDialog(); });
+    }
 
     // 服务器对话框
     el.serverCancel.addEventListener('click', closeServerDialog);
@@ -2030,13 +2280,18 @@
 
     if (key === 'F11') { e.preventDefault(); if (!e.repeat) toggleFullscreenState(); return; }
     // 认证页（未连上服务器）默认不响应播放器快捷键，但设置菜单/服务器地址对话框打开时照常可用
-    if (S.authVisible && !(S.activePanel === 'settings' || S.activePanel === 'server' || S.activePanel === 'about')) return;
+    if (S.authVisible && !(S.activePanel === 'settings' || S.activePanel === 'server' || S.activePanel === 'about' || S.activePanel === 'm3u')) return;
     // 迷你小窗：Esc/退格 退出小窗恢复原窗口；F10 切换小窗
     if (S.pipMode) {
       if (key === 'Escape' || key === 'Backspace') { e.preventDefault(); if (!e.repeat) exitPipMode(); }
       return;
     }
 
+    // M3U 播放列表对话框中：只处理 Esc；输入框内 Enter/Esc 由输入框自身处理
+    if (S.activePanel === 'm3u') {
+      if (key === 'Escape') { e.preventDefault(); closeM3UDialog(); }
+      return;
+    }
     // 正在服务器对话框中：只处理 Esc；如果焦点在文本框内让原生输入正常工作
     if (S.activePanel === 'server') {
       if (key === 'Escape') { e.preventDefault(); closeServerDialog(); }
@@ -2302,7 +2557,7 @@
   }
 
   // 暴露给自动化测试
-  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el };
+  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el, parseM3UText, openM3UDialog, closeM3UDialog, saveM3UDialog };
 
   boot().catch((e) => { console.error('boot failed', e); try { el.authStatus.textContent = '初始化失败: ' + (e && e.message || e); } catch (_) { /* ignore */ } });
 })();

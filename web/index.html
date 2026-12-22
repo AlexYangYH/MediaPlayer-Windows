@@ -145,6 +145,22 @@
     </div>
   </div>
 
+  <!-- ═══════════ M3U 播放列表（本地文件 / 订阅链接） ═══════════ -->
+  <div id="m3uDialog" class="modal hidden">
+    <div class="modal-card server-card">
+      <div class="modal-title">M3U 播放列表</div>
+      <div class="server-hint">输入本地 .m3u / .m3u8 文件路径，或 http(s) 订阅链接；确定后立即加载并播放。下次启动会自动记住并加载上次的源。</div>
+      <input id="m3uInput" type="text" spellcheck="false" placeholder="http://example.com/playlist.m3u 或 D:\playlist.m3u">
+      <div id="m3uError" class="server-error hidden"></div>
+      <div class="exit-btns">
+        <button id="m3uPick" class="exit-btn" tabindex="-1">选择本地文件</button>
+        <button id="m3uServerBtn" class="exit-btn hidden" tabindex="-1">切回服务器模式</button>
+        <button id="m3uCancel" class="exit-btn" tabindex="-1">取消</button>
+        <button id="m3uOk" class="exit-btn danger" tabindex="-1">确定</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ═══════════ 开机画面 ═══════════ -->
   <div id="splash" class="hidden">
     <img id="splashImg" class="hidden" alt="">
@@ -161,6 +177,7 @@
       <div class="auth-status-row"><div id="authSpinner" class="spinner small"></div><span id="authStatus">正在连接服务器...</span></div>
       <button id="authDirectBtn" class="auth-link" tabindex="-1">直接输入服务器地址</button>
       <button id="authRetryBtn" class="auth-link" tabindex="-1">立即重试</button>
+      <button id="authM3uBtn" class="auth-link" tabindex="-1">打开 M3U 播放列表</button>
     </div>
     <div id="authQrCard" class="auth-qr-card hidden">
       <div class="qr-title">扫码配置服务器</div>

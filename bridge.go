@@ -271,6 +271,29 @@ func (h *Host) Invoke(name string, args []json.RawMessage) (any, error) {
 	case "qr:get":
 		return getQrInfo(), nil
 
+	// ── M3U 播放列表（本地文件 / 订阅链接） ──
+	case "m3u:pick-file":
+		path, err := pickM3UFile()
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		return map[string]any{"ok": true, "path": path}, nil
+	case "m3u:read-file":
+		path := strings.TrimSpace(argString(args, 0))
+		if path == "" {
+			return map[string]any{"ok": false, "error": "未指定文件路径"}, nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return map[string]any{"ok": false, "error": err.Error()}, nil
+		}
+		if len(data) > 16<<20 {
+			return map[string]any{"ok": false, "error": "M3U 文件过大（超过 16 MB）"}, nil
+		}
+		text := strings.TrimPrefix(string(data), "\ufeff")
+		h.logLine("INFO", "M3U", fmt.Sprintf("read local file %s (%d bytes)", path, len(data)))
+		return map[string]any{"ok": true, "text": text, "source": path}, nil
+
 	// ── 播放（mpv） ──
 	case "mpv:play":
 		var req map[string]any
