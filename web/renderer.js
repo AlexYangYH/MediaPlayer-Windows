@@ -1006,6 +1006,10 @@
     S.stopped = false;
     S.isVod = !!resolved.isVod;
     S.paused = false;
+    S.vodSeeking = false;
+    stopSeek();
+    // 从回看/点播（尤其暂停或拖动进度后）切回直播时，先确保 mpv 解除暂停，避免新流加载后停在暂停态
+    try { engine.pause(false); } catch (_) { /* ignore */ }
     S.vodDur = 0; S.vodCur = 0;
     applyVodMode();
     el.videoPlaceholder.classList.remove('show');
@@ -1585,9 +1589,15 @@
     const ch = currentChannel();
     if (!ch || !S.catchup) return;
     S.catchup = null;
+    S.isVod = false;
+    S.paused = false;
+    S.vodSeeking = false;
     S.osdInfoText = '';
     S.coreRetryLevel = 0;
     S.vodDur = 0; S.vodCur = 0;
+    stopSeek();
+    // 解除回看暂停状态并清除旧播放进度/定时器，再重新加载直播流
+    try { engine.pause(false); } catch (_) { /* ignore */ }
     loadEpgForChannel(ch, true);
     showOsd();
     playCurrentLine();
@@ -2679,15 +2689,15 @@
     const dir = S.wheelAccum > 0 ? 1 : -1; // 1 = 向下滚
     S.wheelAccum -= dir * WHEEL_STEP;
     e.preventDefault();
-    if (isSeekable()) {
-      // 回看/点播：向上滚=快进 10 秒，向下滚=快退 10 秒
+    if (S.catchup || S.isVod) {
+      // 仅真正的回看/点播：向上滚=快进 10 秒，向下滚=快退 10 秒
       if (!S.osdVisible) showOsd();
       const cur = S.vodCur || engine.getTimePos() || 0;
       seekTo(cur - dir * 10);
       restartOsdTimer();
       return;
     }
-    // 直播：向下滚=下一台，向上滚=上一台
+    // 直播：滚轮始终只负责换频道（向下滚=下一台，向上滚=上一台），不拖动进度
     switchChannel(dir);
     if (!S.osdVisible) showOsd(); else { updateOsdBase(); updateOsdEpg(); }
   }

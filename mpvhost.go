@@ -701,8 +701,10 @@ func (m *MpvHost) StartPlayback(req map[string]any) map[string]any {
 	if st := jsonNum(req["startTime"]); st > 0 {
 		startVal = strconv.FormatFloat(st, 'f', -1, 64)
 	}
-	if startVal != "none" {
-		m.setMpvOption(ctrl, "start", startVal)
+	// 每次开始新播放都显式重置 start/pause：避免上一次点播/回看遗留的起播点或暂停状态影响新流（返回直播时尤其明显）
+	m.setMpvOption(ctrl, "start", startVal)
+	if err := ctrl.SetProperty("pause", false); err != nil {
+		m.h.logLine("WARN", "MPV", "reset pause failed: "+err.Error())
 	}
 	// 日志里只记录头字段名，不打印 token
 	headerNames := make([]string, 0, 2)
