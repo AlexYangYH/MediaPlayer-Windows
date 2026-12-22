@@ -123,7 +123,7 @@ html, body {
   animation: osdIn .18s ease-out;
 }
 @keyframes osdIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
-.osd-inner { max-width: 1500px; margin: 0 auto; }
+.osd-inner { width: 100%; max-width: none; margin: 0; }
 .osd-top { display: flex; align-items: baseline; gap: 14px; }
 #osdNum {
   font-family: Consolas, "Courier New", monospace; font-size: 40px; font-weight: 700;
@@ -135,7 +135,7 @@ html, body {
 .osd-spacer { flex: 1; }
 .osd-info { font-size: 17px; color: #CFE0F0; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); white-space: nowrap; max-width: 46%; overflow: hidden; text-overflow: ellipsis; }
 .osd-epg-row { display: flex; gap: 20px; margin-top: 8px; font-size: 18px; min-height: 26px; }
-.osd-epg { color: #FFFFFF; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.osd-epg { flex: 0 1 auto; color: #FFFFFF; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .osd-next-epg { color: #9FB3C8; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; }
 #osdProgress { height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); margin-top: 10px; overflow: hidden; }
 #osdProgressFill { height: 100%; width: 0%; background: var(--accent); border-radius: 2px; transition: width .4s linear; }

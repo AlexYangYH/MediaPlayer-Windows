@@ -521,7 +521,7 @@
         if (!S.catchup) updateOsdEpg();
       }
       if (S.activePanel === 'epg' && S.epgChannelId === cur.id) {
-        S.epgList = S.currentEpgPrograms || [];
+        S.epgList = todayPrograms(S.currentEpgPrograms || []);
         S.epgLoading = false;
         const live = findLiveProgram(S.epgList);
         S.epgFocus = live >= 0 ? live : 0;
@@ -1385,7 +1385,7 @@
       if (hit) {
         if (S.currentChannelId === ch.id) { S.currentEpgPrograms = hit; if (!S.catchup) updateOsdEpg(); }
         if (S.activePanel === 'epg' && S.epgChannelId === ch.id) {
-          S.epgList = hit; S.epgLoading = false;
+          S.epgList = todayPrograms(hit); S.epgLoading = false;
           const live = findLiveProgram(hit); S.epgFocus = live >= 0 ? live : 0;
           renderEpg();
         }
@@ -1411,8 +1411,8 @@
         if (S.osdVisible) updateOsdProgress();
       }
       if (S.activePanel === 'epg' && S.epgChannelId === ch.id) {
-        S.epgList = programs; S.epgLoading = false;
-        const live = findLiveProgram(programs);
+        S.epgList = todayPrograms(programs); S.epgLoading = false;
+        const live = findLiveProgram(S.epgList);
         S.epgFocus = live >= 0 ? live : 0;
         renderEpg();
         scrollEpgFocusIntoView();
@@ -1422,7 +1422,7 @@
     const cached = cachedEpg(ch.name);
     if (cached) {
       if (ch.id === S.currentChannelId) S.currentEpgPrograms = cached;
-      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgList = cached; S.epgLoading = false; renderEpg(); }
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgList = todayPrograms(cached); S.epgLoading = false; renderEpg(); }
       updateOsdEpg();
       return;
     }
@@ -1437,8 +1437,8 @@
         if (S.osdVisible) updateOsdProgress();
       }
       if (S.activePanel === 'epg' && S.epgChannelId === ch.id) {
-        S.epgList = programs; S.epgLoading = false;
-        const live = findLiveProgram(programs);
+        S.epgList = todayPrograms(programs); S.epgLoading = false;
+        const live = findLiveProgram(S.epgList);
         S.epgFocus = live >= 0 ? live : 0;
         renderEpg();
       }
@@ -1457,7 +1457,7 @@
     el.epgMenu.classList.remove('hidden');
     if (S.m3uMode) {
       const hit = cachedEpg('m3u:' + ch.id);
-      const programs = hit || S.currentEpgPrograms || [];
+      const programs = todayPrograms(hit || S.currentEpgPrograms || []);
       S.epgList = programs;
       S.epgLoading = !programs.length && S.m3uEpgUrls.length > 0;
       const live = findLiveProgram(programs);
@@ -1469,12 +1469,12 @@
     }
     const cached = cachedEpg(ch.name);
     if (cached) {
-      S.epgList = cached; S.epgLoading = false;
-      const live = findLiveProgram(cached);
+      S.epgList = todayPrograms(cached); S.epgLoading = false;
+      const live = findLiveProgram(S.epgList);
       S.epgFocus = live >= 0 ? live : 0;
       renderEpg();
     } else {
-      S.epgList = S.currentEpgPrograms || []; S.epgLoading = true;
+      S.epgList = todayPrograms(S.currentEpgPrograms || []); S.epgLoading = true;
       const live = findLiveProgram(S.epgList);
       S.epgFocus = live >= 0 ? live : 0;
       renderEpg();
@@ -1491,6 +1491,11 @@
 
   // 节目单按日期分组：昨天 / 今天 / 明天 + 月日 星期
   function epgDayKey(d) { return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; }
+  // 节目单面板只显示今天的节目
+  function todayPrograms(programs) {
+    const tk = epgDayKey(new Date());
+    return (programs || []).filter((p) => { const d = parseLocalTime(p.start_time); return d && epgDayKey(d) === tk; });
+  }
   function epgDayLabel(d) {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
