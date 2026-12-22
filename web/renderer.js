@@ -2689,15 +2689,7 @@
     const dir = S.wheelAccum > 0 ? 1 : -1; // 1 = 向下滚
     S.wheelAccum -= dir * WHEEL_STEP;
     e.preventDefault();
-    if (S.catchup || S.isVod) {
-      // 仅真正的回看/点播：向上滚=快进 10 秒，向下滚=快退 10 秒
-      if (!S.osdVisible) showOsd();
-      const cur = S.vodCur || engine.getTimePos() || 0;
-      seekTo(cur - dir * 10);
-      restartOsdTimer();
-      return;
-    }
-    // 直播：滚轮始终只负责换频道（向下滚=下一台，向上滚=上一台），不拖动进度
+    // 滚轮始终只负责换频道（向下滚=下一台，向上滚=上一台），直播和回看下都不拖动进度
     switchChannel(dir);
     if (!S.osdVisible) showOsd(); else { updateOsdBase(); updateOsdEpg(); }
   }
