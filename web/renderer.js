@@ -348,7 +348,8 @@
             tvgId: (attr['tvg-id'] || '').trim(),
             catchup: (attr['catchup'] || '').trim(),
             catchupDays: parseInt(attr['catchup-days'] || '0', 10) || 0,
-            catchupSource: (attr['catchup-source'] || '').trim()
+            catchupSource: (attr['catchup-source'] || '').trim(),
+            tvgRec: (attr['tvg-rec'] !== undefined ? attr['tvg-rec'] : (attr['timeshift'] || '')).trim()
           };
         } else if (/^#EXTGRP:/i.test(line) && meta) {
           meta.group = line.slice(line.indexOf(':') + 1).trim();
@@ -371,7 +372,8 @@
         tvgId: info.tvgId || '',
         catchup: info.catchup || '',
         catchupDays: info.catchupDays || 0,
-        catchupSource: info.catchupSource || ''
+        catchupSource: info.catchupSource || '',
+        tvgRec: info.tvgRec || ''
       });
       meta = null;
     }
@@ -530,13 +532,22 @@
     if (S.osdVisible) updateOsdProgress();
   }
 
-  // 生成 M3U 回看地址：优先按 catchup-source 模板替换占位符；否则按 catchup 类型生成常见格式
-  function buildM3uCatchupUrl(ch, line, cu) {
+  // 生成 M3U 回看候选地址（按优先级排列，播放失败依次尝试下一个）：
+  //   1) 有 catchup-source 模板：按占位符展开；有 catchup 类型：按类型生成
+  //   2) 没写任何属性：自动探测常见格式——华为/ZTE 平台(/PLTV/、/TVOD/) 用 playseek=YYYYMMDDHHMMSS-YYYYMMDDHHMMSS，
+  //      以及 Xtream timeshift、Flussonic archive、shift(utc/lutc) 等
+  function m3uYmdHms(ts) {
+    const d = new Date(ts * 1000);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  }
+  function buildM3uCatchupUrls(ch, line, cu) {
     const raw = String((line && line.stream_url) || (ch && ch.stream_url) || '').trim();
-    if (!raw || !cu) return '';
+    if (!raw || !cu) return [];
     const start = cu.startUnix, end = cu.endUnix;
     const now = Math.floor(Date.now() / 1000);
-    const dur = Math.max(1, Math.round((end - start) / 60));
+    const dur = Math.max(1, end - start);
+    const durMin = Math.max(1, Math.round(dur / 60));
     const fmt = (ts, utc) => {
       const d = new Date(ts * 1000);
       const p2 = (n) => String(n).padStart(2, '0');
@@ -549,36 +560,87 @@
       return `${Y}${p2(M)}${p2(D)}${p2(h)}${p2(mi)}${p2(sec)}`;
     };
     const vars = {
-      start: String(start), end: String(end), utc: String(start), lutc: String(now),
-      timestamp: String(start), duration: String(dur),
+      start: String(start), end: String(end), utc: String(start), utcend: String(end),
+      lutc: String(now), now: String(now), timestamp: String(now), 'timestamp-start': String(start),
+      duration: String(dur), duration_min: String(durMin), offset: String(Math.max(0, now - start)),
       starttime: fmt(start, false), endtime: fmt(end, false),
-      startutc: fmt(start, true), endutc: fmt(end, true)
+      startutc: fmt(start, true), endutc: fmt(end, true),
+      local: fmt(start, false), localstart: fmt(start, false), localend: fmt(end, false), localnow: fmt(now, false),
+      Y: fmt(start, true).slice(0, 4), m: fmt(start, true).slice(4, 6), d: fmt(start, true).slice(6, 8),
+      H: fmt(start, true).slice(8, 10), M: fmt(start, true).slice(10, 12), S: fmt(start, true).slice(12, 14)
     };
     const tpl = String((line && line.catchup_source) || (ch && ch.catchup_source) || '').trim();
     const type = String((line && line.catchup) || (ch && ch.catchup) || '').trim().toLowerCase();
+    const out = [];
+    const push = (u) => { if (u && !out.includes(u)) out.push(u); };
+    const joinQuery = (base, suffix) => {
+      if (!suffix) return base;
+      if (suffix.startsWith('?') && base.includes('?')) return base + '&' + suffix.slice(1);
+      if (suffix.startsWith('&') && !base.includes('?')) return base + '?' + suffix.slice(1);
+      return base + suffix;
+    };
+    const shiftUrl = () => joinQuery(raw, `?utc=${start}&lutc=${now}`);
+    const playseekUrl = () => joinQuery(raw, `?playseek=${m3uYmdHms(start)}-${m3uYmdHms(end)}`);
+    const xtreamUrl = () => {
+      const m = /^(https?:\/\/[^/]+)\/(?:live\/)?([^/]+)\/([^/]+)\/(\d+)(?:\.\w+)?(?:\?.*)?$/.exec(raw);
+      if (!m) return '';
+      const d = new Date(start * 1000);
+      const p2 = (n) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}:${p2(d.getHours())}-${p2(d.getMinutes())}`;
+      return `${m[1]}/timeshift/${m[2]}/${m[3]}/${Math.max(1, Math.ceil(dur / 60))}/${stamp}/${m[4]}.ts`;
+    };
+    const flussonicUrls = () => {
+      const qi = raw.indexOf('?');
+      const query = qi >= 0 ? raw.slice(qi) : '';
+      const path = (qi >= 0 ? raw.slice(0, qi) : raw).replace(/\/+$/, '');
+      const idx = path.lastIndexOf('/');
+      const dir = path.slice(0, idx);
+      const file = path.slice(idx + 1);
+      const span = `${start}-${dur}`;
+      const ago = Math.max(0, now - start);
+      const fmtList = (base2, name) => [`${base2}/archive-${span}.m3u8`, `${base2}/index-${span}.m3u8`, `${base2}/timeshift_abs-${start}.m3u8`, `${base2}/timeshift_rel-${ago}.m3u8`].map(x => x + query);
+      if (file === 'index.m3u8' || file === 'video.m3u8') return fmtList(dir);
+      if (file === 'mpegts' || /\.ts$/i.test(file)) return [`${dir}/timeshift_abs-${start}.ts`, `${dir}/archive-${span}.ts`, `${dir}/archive-${span}.m3u8`].map(x => x + query);
+      if (file.endsWith('.m3u8')) { const tr = file.slice(0, -5); return [`${dir}/${tr}-${span}.m3u8`, `${dir}/archive-${span}.m3u8`, `${dir}/${tr}-timeshift_rel-${ago}.m3u8`].map(x => x + query); }
+      return [];
+    };
+
+    // 显式属性优先
     if (tpl) {
       const fill = (m, k) => { const v = vars[String(k).toLowerCase()]; return v !== undefined ? v : m; };
-      const filled = tpl.replace(/\$\{(\w+)\}/gi, fill).replace(/\{(\w+)\}/gi, fill);
-      if (/^https?:\/\//i.test(filled)) return filled;
-      if (/^[?&]/.test(filled)) {
-        if (!raw.includes('?')) return raw + filled;
-        return raw + (filled.startsWith('?') ? '&' + filled.slice(1) : filled);
-      }
-      if (/^[a-z][a-z0-9+.-]*:/i.test(filled)) return filled;
-      try { return new URL(filled, raw).toString(); } catch (_) { return raw + filled; }
+      const filled = tpl.replace(/\$\{\(([ben])\)([^}]*)\}/gi, (m, which, pat) => {
+        const ts = which.toLowerCase() === 'b' ? start : (which.toLowerCase() === 'e' ? end : now);
+        try {
+          const d = new Date(ts * 1000);
+          return pat.replace(/yyyy/gi, String(d.getFullYear())).replace(/MM/g, String(d.getMonth() + 1).padStart(2, '0'))
+            .replace(/dd/gi, String(d.getDate()).padStart(2, '0')).replace(/HH/g, String(d.getHours()).padStart(2, '0'))
+            .replace(/mm/g, String(d.getMinutes()).padStart(2, '0')).replace(/ss/gi, String(d.getSeconds()).padStart(2, '0'));
+        } catch (_) { return m; }
+      }).replace(/\$\{(\w+)\}/gi, fill).replace(/\{(\w+)\}/gi, fill);
+      if (/^https?:\/\//i.test(filled)) push(filled);
+      else if (/^[?&]/.test(filled)) push(joinQuery(raw, filled));
+      else if (/^[a-z][a-z0-9+.-]*:/i.test(filled)) push(filled);
+      else { try { push(new URL(filled, raw).toString()); } catch (_) { push(raw + filled); } }
     }
-    if (!type) return '';
-    if (type === 'flussonic' || type === 'fs') {
-      try {
-        const u = new URL(raw);
-        const idx = u.pathname.lastIndexOf('/');
-        u.pathname = `${u.pathname.slice(0, idx + 1)}archive-${Math.max(1, end - start)}-${start}.m3u8`;
-        return u.toString();
-      } catch (_) { return ''; }
+    if (type) {
+      if (type === 'flussonic' || type === 'fs' || type === 'flussonic-hls' || type === 'flussonic-ts') flussonicUrls().forEach(push);
+      else if (type === 'xc') push(xtreamUrl());
+      else shiftUrl() && push(shiftUrl());
     }
-    // append / default / shift 等：追加 utc=节目开始时间&lutc=当前时间
-    const sep = raw.includes('?') ? '&' : '?';
-    return `${raw}${sep}utc=${start}&lutc=${now}`;
+    // 没写属性（或显式格式生成失败）：自动探测
+    if (!out.length) {
+      const pathOnly = raw.split('?')[0];
+      const huawei = /\/(?:PLTV|TVOD)\//i.test(pathOnly);
+      const file = pathOnly.replace(/\/+$/, '').split('/').pop();
+      const flussonicLike = file === 'mpegts' || ['index.m3u8', 'mono.m3u8', 'video.m3u8'].includes(file);
+      const usual = [];
+      usual.push(xtreamUrl());
+      if (flussonicLike) usual.push(...flussonicUrls());
+      usual.push(shiftUrl());
+      if (huawei) { push(playseekUrl()); usual.forEach(push); }
+      else { usual.forEach(push); push(playseekUrl()); }
+    }
+    return out.filter(Boolean);
   }
 
   function guessStreamType(url) {
@@ -650,7 +712,8 @@
       const st = guessStreamType(e.url);
       const ctype = (e.catchup || '').trim();
       const csrc = (e.catchupSource || '').trim();
-      const canCatch = !!(ctype || csrc);
+      // 没有 catchup 属性的频道也默认支持回看（自动探测 playseek / utc / 常见时移格式），tvg-rec="0" 明确关闭
+      const canCatch = String(e.tvgRec || '').trim() !== '0';
       return {
         id: i + 1,
         name: e.name,
@@ -899,7 +962,13 @@
     let url; let isDirect = false; let streamType = String(line.stream_type || '').toLowerCase();
     if (S.catchup) {
       if (S.m3uMode) {
-        const cu = buildM3uCatchupUrl(ch, line, S.catchup);
+        if (!Array.isArray(S.catchup.candidates) || !S.catchup.candidates.length) {
+          S.catchup.candidates = buildM3uCatchupUrls(ch, line, S.catchup);
+          S.catchup.tryIndex = 0;
+        }
+        const cands = S.catchup.candidates;
+        const ci = Math.min(S.catchup.tryIndex || 0, Math.max(0, cands.length - 1));
+        const cu = cands[ci] || '';
         const st2 = cu ? (guessStreamType(cu) || (/\.m3u8/i.test(cu) ? 'hls' : '')) : '';
         return { url: cu || String(line.stream_url || ''), isDirect: true, streamType: st2, isVod: false };
       }
@@ -993,6 +1062,13 @@
     const lines = getLines(ch);
     S.playGen++; // 使当前播放回调失效
 
+    // M3U 回看：当前候选地址失败，依次尝试下一个时移格式
+    if (S.catchup && S.m3uMode && Array.isArray(S.catchup.candidates) && (S.catchup.tryIndex || 0) + 1 < S.catchup.candidates.length) {
+      S.catchup.tryIndex = (S.catchup.tryIndex || 0) + 1;
+      log('catchup retry', S.catchup.tryIndex + 1, '/', S.catchup.candidates.length, S.catchup.candidates[S.catchup.tryIndex]);
+      playCurrentLine();
+      return;
+    }
     // 回看失败：把服务端给出的原因显示出来，然后返回直播
     if (S.catchup) {
       const why = String(detail || '').trim();
@@ -1528,6 +1604,12 @@
       startTime: p.start_time, endTime: p.end_time, title: p.title || '',
       startUnix: Math.floor(s.getTime() / 1000), endUnix: Math.floor(e.getTime() / 1000)
     };
+    if (S.m3uMode) {
+      const lines = getLines(ch);
+      S.catchup.candidates = buildM3uCatchupUrls(ch, lines[0] || {}, S.catchup);
+      S.catchup.tryIndex = 0;
+      if (!S.catchup.candidates.length) { S.catchup = null; toast('该频道不支持回看'); return; }
+    }
     closeEpg();
     S.coreRetryLevel = 0;
     S.currentLineIndex = 0;
@@ -2882,7 +2964,7 @@
   }
 
   // 暴露给自动化测试
-  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el, parseM3UText, openM3UDialog, closeM3UDialog, saveM3UDialog, parseXmltv, findM3uPrograms };
+  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el, parseM3UText, openM3UDialog, closeM3UDialog, saveM3UDialog, parseXmltv, findM3uPrograms, buildM3uCatchupUrls };
 
   boot().catch((e) => { console.error('boot failed', e); try { el.authStatus.textContent = '初始化失败: ' + (e && e.message || e); } catch (_) { /* ignore */ } });
 })();
