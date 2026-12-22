@@ -30,7 +30,7 @@
 - 解析规则：`#EXTINF` 行读取频道名、`tvg-logo`、`group-title`（也支持 `#EXTGRP`），其后的流地址支持 `http/https/rtmp/rtsp/rtp/udp/mms/file` 协议；按 `group-title` 自动生成分组。
 - M3U 模式会**自动记住上次的源**并写入 `config.json` 的 `m3uSource` 字段，下次启动直接加载该源，不再走服务器认证；想切回服务器模式，在 M3U 对话框（或设置菜单）里点「切回服务器模式」，或直接配置服务器地址即可。
 - **节目单**：自动读取 m3u 头部 `x-tvg-url` / `url-tvg`（可用逗号或竖线分隔多个地址，支持 `.xml` 与 `.xml.gz`），按书写顺序作为回退源：先在第一个源里按 `tvg-id`（其次频道名）匹配，匹配不到再到第二个源找，依次类推，找到即用。节目单面板与信息栏会显示当前/下一节目及进度。
-- **回看**：若 `#EXTINF` 带有 `catchup` / `catchup-source` / `catchup-days` 属性，节目单里的历史节目会出现「可回看」标记，点击即按模板（`${start}` `${end}` `${utc}` `${lutc}` `${duration}` `${starttime}` `${endtime}` 等占位符，兼容 `{}` 写法）生成回放地址；未写 `catchup-source` 时按 `catchup` 类型生成（`append/default/shift` 追加 `?utc=开始&lutc=当前`，`flussonic/fs` 用 `archive-时长-开始.m3u8`）。不带这些属性的频道不支持回看。
+- **回看**：所有频道默认支持回看（`tvg-rec="0"` 除外）。有 `catchup` / `catchup-source` 时按模板（`${start}` `${end}` `${utc}` `${lutc}` `${duration}`，兼容 `{}` 写法及 `${(b)yyyyMMddHHmmss}`）或类型（`append/default/shift/flussonic/xc`）生成；没有写任何回看属性的公共直播源也会自动探测常见时移格式——华为/ZTE 平台（路径含 `/PLTV/`、`/TVOD/`，国内运营商源常见）使用在原地址后追加 `&playseek=YYYYMMDDHHMMSS-YYYYMMDDHHMMSS`（本地时间），其次尝试 Xtream timeshift、Flussonic `archive-…`、`?utc=…&lutc=…` 等候选地址，播放失败会自动换下一个候选，全部失败才提示并返回直播。
 - 节目单面板按日期分组（昨天 / 今天 / 明天 + 具体日期星期），打开或加载完成后自动把正在播放的节目滚动到竖向正中；频道列表在节目单加载后也会显示每个频道「正在播放」的节目名与进度条。
 - 换台、滚轮换台、数字键选台、线路/音轨/字幕、信息栏和迷你小窗等本地功能均正常可用。
 
