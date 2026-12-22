@@ -2300,6 +2300,12 @@
     el.m3uServerBtn.classList.toggle('hidden', !S.m3uMode);
     el.m3uDialog.classList.remove('hidden');
     S.activePanel = 'm3u';
+    // 服务器模式下 S.m3uSource 为空，从配置中取回上次保存的 M3U 源自动填入
+    if (!el.m3uInput.value) {
+      Promise.resolve(mp.m3u.getSource()).then((src) => {
+        if (S.activePanel === 'm3u' && src && !el.m3uInput.value.trim()) el.m3uInput.value = src;
+      }).catch(() => {});
+    }
     setTimeout(() => { try { el.m3uInput.focus(); el.m3uInput.select(); } catch (_) { /* ignore */ } }, 30);
   }
   function closeM3UDialog() {

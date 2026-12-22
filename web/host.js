@@ -97,7 +97,8 @@
       channelMemory: {},
       lastChannelId: -1,
       lastGroupId: -1,
-      m3uSource: ''
+      m3uSource: '',
+      m3uActive: false
     };
   }
 
@@ -475,7 +476,7 @@
     }
     clearAuthTimers();
     config.clientStatus = 'approved';
-    config.m3uSource = '';
+    config.m3uActive = false;
     saveConfig(true);
     startHeartbeat();
     setAuthState({
@@ -567,7 +568,7 @@
     const list = Array.isArray(urls) && urls.length ? urls.map(formatUrl).filter(isValidHttpUrl) : parseMultipleUrls(input);
     if (!list.length) return { ok: false, error: '请输入有效的服务器地址（http:// 或 https://）' };
     config.deviceLocation = (location || '').trim();
-    config.m3uSource = '';
+    config.m3uActive = false;
     config.serverUrl = list[0];
     config.serverUrls = list;
     config.accessToken = '';
@@ -594,12 +595,14 @@
     clearAuthTimers();
     authEpoch++;
     config.m3uSource = String(source || '').trim();
+    config.m3uActive = true;
     saveConfig(true);
     setAuthState({ type: 'm3u', source: config.m3uSource, showQr: false });
   }
 
   function leaveM3UToServer() {
-    config.m3uSource = '';
+    // 只退出 M3U 模式，保留上次的 m3uSource，方便再次切回时自动带出
+    config.m3uActive = false;
     saveConfig(true);
     startAuthFlow();
   }
@@ -623,6 +626,8 @@
     if (!Array.isArray(config.serverUrls)) config.serverUrls = [];
     if (!config.deviceId) config.deviceId = uuid();
     if (typeof config.m3uSource !== 'string') config.m3uSource = '';
+    // 旧配置没有 m3uActive 字段：沿用「m3uSource 非空即 M3U 模式」的旧行为
+    if (typeof parsed.m3uActive !== 'boolean') config.m3uActive = !!config.m3uSource;
     if (!loaded) saveConfig(true);
     syncPipEnabled();
   })();
@@ -836,8 +841,8 @@
   window.mp = mpObj;
 
   ready.then(() => {
-    // 记住上次的 M3U 源：下次启动自动加载，不再走服务器认证
-    if (config.m3uSource) enterM3UMode(config.m3uSource);
+    // 记住上次的 M3U 源与当前模式：上次处于 M3U 模式才自动加载，否则走服务器认证
+    if (config.m3uActive && config.m3uSource) enterM3UMode(config.m3uSource);
     else startAuthFlow();
   }).catch(e => console.error('[host] init failed', e));
 })();
