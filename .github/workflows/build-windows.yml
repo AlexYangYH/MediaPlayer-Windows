@@ -77,7 +77,7 @@ jobs:
           Copy-Item $exe.FullName "mpv_dl\mpv.exe" -Force
           Get-Item "mpv_dl\mpv.exe" | Select-Object FullName, Length | Format-List
 
-      - name: Build & package (MediaPlayer.zip)
+      - name: Build & package (MediaPlayer.<version>.zip)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -108,14 +108,14 @@ jobs:
           Get-ChildItem build\MediaPlayer -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize
 
           # 4) 打包 zip
-          python scripts/make_zip.py
+          python scripts/make_zip.py . "${{ steps.ver.outputs.tag }}"
           if ($LASTEXITCODE -ne 0) { throw "make_zip failed: $LASTEXITCODE" }
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: MediaPlayer-windows-x64
-          path: dist/MediaPlayer.zip
+          path: dist/MediaPlayer.v*.zip
 
       # 构建成功后：提交版本号变更 → 打标签 vX.Y.Z → 创建 GitHub Release 并附上 MediaPlayer.zip
       - name: Commit version bump, tag and publish Release
@@ -131,13 +131,13 @@ jobs:
           git push origin "HEAD:${{ github.ref_name }}"
           git tag $tag
           git push origin $tag
+          $zipName = "MediaPlayer.${tag}.zip"
           $notes = @"
           MediaPlayer for Windows 10/11 (x64) $ver，由 GitHub Actions 自动构建。
 
-          - 下载 `MediaPlayer.zip`，解压得到 `MediaPlayer` 文件夹，双击 `MediaPlayer.exe` 使用（便携版，含 mpv 播放核心）
-          - 版本号每次构建自动在补丁位 +1
+          - 下载 `${zipName}`，解压得到 `MediaPlayer` 文件夹，双击 `MediaPlayer.exe` 使用（便携版，含 mpv 播放核心）
           "@
-          gh release create $tag dist/MediaPlayer.zip --title "MediaPlayer $tag" --notes $notes
+          gh release create $tag "dist/$zipName" --title "MediaPlayer $tag" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed: $LASTEXITCODE" }
           Write-Host "Released $tag"
         env:

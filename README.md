@@ -10,7 +10,7 @@
 
 ## 使用
 
-在 Releases 下载最新的 `MediaPlayer.zip`，解压得到 **`MediaPlayer`** 文件夹（不带任何版本/平台后缀），双击里面的 **`MediaPlayer.exe`** 即可（便携版，无需安装；请确认解压后 `resources\mpv\mpv.exe` 与 exe 在同一目录下）。
+在 Releases 下载最新的 `MediaPlayer.vX.Y.Z.zip`（例如 `MediaPlayer.v1.0.9.zip`），解压得到 **`MediaPlayer`** 文件夹（不带任何版本/平台后缀），双击里面的 **`MediaPlayer.exe`** 即可（便携版，无需安装；请确认解压后 `resources\mpv\mpv.exe` 与 exe 在同一目录下）。
 
 - 运行要求：Windows 10 1809+ 或 Windows 11 x64；系统需有 **Microsoft Edge WebView2 Runtime**（Win11 与绝大多数打过更新的 Win10 已自带；缺失时启动会弹窗提示，装微软官方 Evergreen Runtime 即可）。
 - 配置文件：`%APPDATA%\MediaPlayer\config.json`（可用环境变量 `MP_CONFIG_DIR` 改目录）。从 Electron 版换过来无需重新配置。
@@ -76,10 +76,10 @@
 
 1. 读取现有 Release / git tag 中最大的 `vX.Y.Z`，补丁位 +1；
 2. 用 `scripts/bump_version.py` 同步改写 `config.go`、`versioninfo.json`、`scripts/build-win.sh`、`web/host.js` 里的版本号；
-3. 在 `windows-latest` 上用 Go + goversioninfo 构建 `MediaPlayer.exe`，用 `scripts/make_zip.py` 打成 `MediaPlayer.zip`（解压根目录为 `MediaPlayer/`）；
-4. 提交 `chore: release vX.Y.Z [skip ci]`、打 tag，并把 `MediaPlayer.zip` 作为附件发布到对应 Release。
+3. 在 `windows-latest` 上用 Go + goversioninfo 构建 `MediaPlayer.exe`，用 `scripts/make_zip.py` 打成 `MediaPlayer.<版本>.zip`（解压根目录仍为不带版本号的 `MediaPlayer/`）；
+4. 提交 `chore: release vX.Y.Z [skip ci]`、打 tag，并把 `MediaPlayer.<版本>.zip` 作为附件发布到对应 Release。
 
-Releases 里的 `Source code (zip)` / `Source code (tar.gz)` 是 GitHub 自动附带的源码快照，播放器成品请下载 Assets 里的 `MediaPlayer.zip`。
+Releases 里的 `Source code (zip)` / `Source code (tar.gz)` 是 GitHub 自动附带的源码快照，播放器成品请下载 Assets 里的 `MediaPlayer.vX.Y.Z.zip`。
 
 ## 项目结构
 

@@ -1,12 +1,14 @@
-# 把 build/MediaPlayer 目录打成 dist/MediaPlayer.zip（根目录固定为 MediaPlayer/）
-# 用法：python scripts/make_zip.py [项目根目录]
+# 把 build/MediaPlayer 目录打成 dist/MediaPlayer.<版本>.zip（根目录固定为 MediaPlayer/）
+# 用法：python scripts/make_zip.py [项目根目录] [版本号，如 v1.0.9]
 import os
 import sys
 import zipfile
 
 root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 stage = os.path.join(root, "build", "MediaPlayer")
-out = os.path.join(root, "dist", "MediaPlayer.zip")
+ver = (sys.argv[2] if len(sys.argv) > 2 else "").strip().lstrip("Vv")
+zip_name = ("MediaPlayer.v" + ver if ver else "MediaPlayer") + ".zip"
+out = os.path.join(root, "dist", zip_name)
 if not os.path.isdir(stage):
     raise SystemExit("stage dir not found: " + stage)
 os.makedirs(os.path.dirname(out), exist_ok=True)

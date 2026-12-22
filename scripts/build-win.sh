@@ -46,11 +46,11 @@ cp README.md "build/$PKG_DIR/README.md"
 [ -f "$ROOT/../mediaplayer-windows/LICENSE" ] && cp "$ROOT/../mediaplayer-windows/LICENSE" "build/$PKG_DIR/LICENSE"
 
 # 4) 打包 zip（deflate，尽量接近 max；大文件用多线程并发压缩）
-python3 - "$ROOT" "$PKG_DIR" <<'PY'
+python3 - "$ROOT" "$PKG_DIR" "$VERSION" <<'PY'
 import os, sys, zipfile
-root, pkg = sys.argv[1], sys.argv[2]
+root, pkg, ver = sys.argv[1], sys.argv[2], sys.argv[3]
 stage = os.path.join(root, "build", pkg)
-out = os.path.join(root, "dist", pkg + ".zip")
+out = os.path.join(root, "dist", pkg + "." + ver + ".zip")
 os.makedirs(os.path.dirname(out), exist_ok=True)
 if os.path.exists(out):
     os.remove(out)
