@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 APP_NAME="MediaPlayer"
-VERSION="v1.0.9"
+VERSION="v1.0.10"
 PKG_DIR="MediaPlayer"   # 程序文件夹名：MediaPlayer（不带版本/平台后缀）
 
 # mpv.exe：默认复用 Electron 版随包的官方 Windows 构建，可用 MPV_EXE 覆盖
