@@ -88,6 +88,7 @@
     stopped: false, // 空格键“停止播放”后的状态（再按一次恢复播放）
     pipMode: false, // 迷你小窗模式
     m3uMode: false, m3uSource: '', m3uLoading: false, // M3U 播放列表模式（本地文件 / 订阅链接）
+    m3uEpgUrls: [], m3uEpg: null, m3uEpgPromise: null, // M3U 头部 x-tvg-url 节目单源（按顺序回退匹配）
     panelHideTimer: null, // 鼠标离开面板后的自动收起定时器
     wheelAccum: 0, wheelTimer: null // 鼠标滚轮累计/防抖
   };
@@ -315,12 +316,23 @@
     const src = String(text || '').replace(/^\uFEFF/, '');
     const out = [];
     let meta = null;
+    const epgUrls = [];
     const lines = src.split(/\r?\n/);
     for (const raw of lines) {
       const line = raw.trim();
       if (!line) continue;
       if (line.startsWith('#')) {
-        if (/^#EXTINF:/i.test(line)) {
+        if (/^#EXTM3U/i.test(line)) {
+          // 头部节目单地址：x-tvg-url / url-tvg / tvg-url，多个地址用逗号或竖线分隔，按顺序作为回退源
+          const hre = /(?:x-tvg-url|url-tvg|tvg-url)\s*=\s*"([^"]*)"/gi;
+          let hm;
+          while ((hm = hre.exec(line))) {
+            for (const u of hm[1].split(/[,|]/)) {
+              const t = u.trim();
+              if (/^https?:\/\//i.test(t) && !epgUrls.includes(t)) epgUrls.push(t);
+            }
+          }
+        } else if (/^#EXTINF:/i.test(line)) {
           const body = line.slice(line.indexOf(':') + 1);
           const comma = body.lastIndexOf(',');
           const attrsPart = comma >= 0 ? body.slice(0, comma) : body;
@@ -333,7 +345,10 @@
             name: title || attr['tvg-name'] || '',
             logo: (attr['tvg-logo'] || '').trim(),
             group: (attr['group-title'] || '').trim(),
-            tvgId: (attr['tvg-id'] || '').trim()
+            tvgId: (attr['tvg-id'] || '').trim(),
+            catchup: (attr['catchup'] || '').trim(),
+            catchupDays: parseInt(attr['catchup-days'] || '0', 10) || 0,
+            catchupSource: (attr['catchup-source'] || '').trim()
           };
         } else if (/^#EXTGRP:/i.test(line) && meta) {
           meta.group = line.slice(line.indexOf(':') + 1).trim();
@@ -342,7 +357,7 @@
       }
       const url = line;
       if (!/^(https?|rtmp|rtsp|rtp|udp|mms|mmsh|file):/i.test(url)) { meta = null; continue; }
-      const info = meta || { name: '', logo: '', group: '', tvgId: '' };
+      const info = meta || { name: '', logo: '', group: '', tvgId: '', catchup: '', catchupDays: 0, catchupSource: '' };
       let name = (info.name || '').trim();
       if (!name) {
         try { name = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || ''); } catch (_) { name = ''; }
@@ -353,11 +368,132 @@
         logo: info.logo || '',
         group: (info.group || '').trim() || '默认分组',
         url,
-        tvgId: info.tvgId || ''
+        tvgId: info.tvgId || '',
+        catchup: info.catchup || '',
+        catchupDays: info.catchupDays || 0,
+        catchupSource: info.catchupSource || ''
       });
       meta = null;
     }
+    out.epgUrls = epgUrls;
     return out;
+  }
+
+  // ── M3U 的 XMLTV 节目单：解析 + 按 x-tvg-url 顺序回退匹配 ──
+  function normEpgName(s) { return String(s || '').trim().toLowerCase().replace(/[\s\-_·・.]/g, ''); }
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function fmtLocalIso(ms) {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+  // XMLTV 时间："20261222180000 +0800"（UTC 偏移）；解析为时间戳，再按本地时间格式化为 start_time / end_time
+  function parseXmltvTime(v) {
+    const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-]\d{2}:?\d{2})?/.exec(String(v || '').trim());
+    if (!m) return NaN;
+    const y = +m[1], mo = +m[2] - 1, d = +m[3], h = +m[4], mi = +m[5], se = m[6] ? +m[6] : 0;
+    if (m[7]) {
+      const sign = m[7][0] === '-' ? -1 : 1;
+      const digits = m[7].slice(1).replace(':', '');
+      const offMin = sign * (parseInt(digits.slice(0, 2), 10) * 60 + parseInt(digits.slice(2, 4), 10));
+      return Date.UTC(y, mo, d, h, mi, se) - offMin * 60000;
+    }
+    return new Date(y, mo, d, h, mi, se).getTime();
+  }
+  // 解析 XMLTV 文本，返回 { byId: Map<channelId, programs[]>, byName: Map<频道名, programs[]> }
+  function parseXmltv(text) {
+    let doc;
+    try { doc = new DOMParser().parseFromString(String(text || ''), 'text/xml'); } catch (_) { return null; }
+    if (!doc || !doc.documentElement) return null;
+    if (doc.getElementsByTagName('parsererror').length) return null;
+    const progsByCid = new Map();
+    const progNodes = doc.getElementsByTagName('programme');
+    for (let i = 0; i < progNodes.length; i++) {
+      const pr = progNodes[i];
+      const cid = (pr.getAttribute('channel') || '').trim().toLowerCase();
+      if (!cid) continue;
+      const sMs = parseXmltvTime(pr.getAttribute('start'));
+      const eMs = parseXmltvTime(pr.getAttribute('stop'));
+      if (!isFinite(sMs) || !isFinite(eMs) || eMs <= sMs) continue;
+      let title = '';
+      const tNodes = pr.getElementsByTagName('title');
+      for (let j = 0; j < tNodes.length; j++) { const t = (tNodes[j].textContent || '').trim(); if (t) { title = t; break; } }
+      if (!title) title = '(无标题)';
+      const dNode = pr.getElementsByTagName('desc')[0];
+      const desc = dNode ? (dNode.textContent || '').trim() : '';
+      let arr = progsByCid.get(cid);
+      if (!arr) { arr = []; progsByCid.set(cid, arr); }
+      arr.push({ start_time: fmtLocalIso(sMs), end_time: fmtLocalIso(eMs), title, description: desc });
+    }
+    const byId = new Map();
+    for (const [cid, arr] of progsByCid) {
+      arr.sort((a, b) => (parseLocalTime(a.start_time) - parseLocalTime(b.start_time)));
+      byId.set(cid, arr);
+    }
+    const byName = new Map();
+    const chNodes = doc.getElementsByTagName('channel');
+    for (let i = 0; i < chNodes.length; i++) {
+      const cn = chNodes[i];
+      const id = (cn.getAttribute('id') || '').trim().toLowerCase();
+      if (!id) continue;
+      const programs = byId.get(id);
+      if (!programs || !programs.length) continue;
+      const dns = cn.getElementsByTagName('display-name');
+      for (let j = 0; j < dns.length; j++) {
+        const k = normEpgName(dns[j].textContent);
+        if (k && !byName.has(k)) byName.set(k, programs);
+      }
+      const kid = normEpgName(id);
+      if (kid && !byName.has(kid)) byName.set(kid, programs);
+    }
+    return { byId, byName };
+  }
+
+  async function ensureM3uEpg() {
+    if (S.m3uEpg && Date.now() - S.m3uEpg.ts < 30 * 60 * 1000) return S.m3uEpg;
+    if (S.m3uEpgPromise) return S.m3uEpgPromise;
+    const urls = (S.m3uEpgUrls || []).slice();
+    const epoch = S.m3uEpgEpoch = (S.m3uEpgEpoch || 0) + 1;
+    const p = (async () => {
+      const sources = [];
+      for (const url of urls) {
+        const src = { url, ok: false, byId: new Map(), byName: new Map() };
+        try {
+          const r = await mp.m3u.fetch(url, 45000);
+          if (r && r.ok && r.text) {
+            const parsed = parseXmltv(r.text);
+            if (parsed) { src.ok = true; src.byId = parsed.byId; src.byName = parsed.byName; }
+            else log('epg parse failed', url);
+          } else log('epg fetch failed', url, r && r.error);
+        } catch (e) { log('epg source error', url, e); }
+        sources.push(src);
+      }
+      const res = { ts: Date.now(), sources };
+      if (S.m3uEpgEpoch === epoch) { S.m3uEpg = res; S.m3uEpgPromise = null; }
+      return res;
+    })();
+    S.m3uEpgPromise = p;
+    return p;
+  }
+
+  // 按 x-tvg-url 的顺序逐个源查找：先按 tvg-id 精确匹配，再按频道名（忽略大小写与空格）匹配；找到即用，找不到看下一个源
+  function findM3uPrograms(epg, ch) {
+    if (!epg || !ch) return [];
+    const id = String(ch.tvg_id || '').trim().toLowerCase();
+    const nameKey = normEpgName(ch.name);
+    for (const src of (epg.sources || [])) {
+      if (!src || !src.ok) continue;
+      if (id) {
+        const p1 = src.byId.get(id);
+        if (p1 && p1.length) return p1;
+        const p2 = src.byName.get(normEpgName(id));
+        if (p2 && p2.length) return p2;
+      }
+      if (nameKey) {
+        const p3 = src.byName.get(nameKey);
+        if (p3 && p3.length) return p3;
+      }
+    }
+    return [];
   }
 
   function guessStreamType(url) {
@@ -376,6 +512,7 @@
     S.groups = []; S.groupChannels.clear(); S.channels = []; S.filtered = [];
     S.currentIndex = -1; S.currentChannelId = -1; S.currentLineIndex = 0; S.currentMem = null;
     S.currentEpgPrograms = []; S.epgList = []; S.epgChannelId = -1; S.epgCache.clear();
+    S.m3uEpgUrls = []; S.m3uEpg = null; S.m3uEpgPromise = null; S.m3uEpgEpoch = (S.m3uEpgEpoch || 0) + 1;
     S.catchup = null; S.coreRetryLevel = 0; S.skipCount = 0; S.userSwitched = false;
     S.announcement = '';
     clearTimeout(S.marqueeTimer); clearTimeout(S.marqueeHideTimer);
@@ -422,6 +559,8 @@
       }
     }
     S.groups = [{ id: 0, name: '全部' }, ...groupOrder];
+    S.m3uEpgUrls = Array.isArray(entries.epgUrls) ? entries.epgUrls.slice() : [];
+    S.m3uEpg = null; S.m3uEpgPromise = null; S.m3uEpgEpoch = (S.m3uEpgEpoch || 0) + 1;
     const list = entries.map((e, i) => {
       const st = guessStreamType(e.url);
       return {
@@ -430,6 +569,7 @@
         group_id: groupIdByTitle.get(e.group) || 1,
         globalIndex: i,
         logo: e.logo || '',
+        tvg_id: e.tvgId || '',
         stream_url: e.url,
         stream_type: st,
         support_catchup: false,
@@ -1061,10 +1201,44 @@
   async function loadEpgForChannel(ch, silent) {
     if (!ch) return;
     if (S.m3uMode) {
-      // M3U 模式没有服务器 EPG
-      if (S.currentChannelId === ch.id) S.currentEpgPrograms = [];
-      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgList = []; S.epgLoading = false; renderEpg(); }
-      updateOsdEpg();
+      // M3U 模式：从 x-tvg-url 指定的 XMLTV 节目单按顺序匹配
+      const cacheKey = 'm3u:' + ch.id;
+      const hit = cachedEpg(cacheKey);
+      if (hit) {
+        if (S.currentChannelId === ch.id) { S.currentEpgPrograms = hit; if (!S.catchup) updateOsdEpg(); }
+        if (S.activePanel === 'epg' && S.epgChannelId === ch.id) {
+          S.epgList = hit; S.epgLoading = false;
+          const live = findLiveProgram(hit); S.epgFocus = live >= 0 ? live : 0;
+          renderEpg();
+        }
+        return;
+      }
+      if (!S.m3uEpgUrls.length) {
+        if (S.currentChannelId === ch.id) S.currentEpgPrograms = [];
+        if (S.activePanel === 'epg' && S.epgChannelId === ch.id) { S.epgList = []; S.epgLoading = false; renderEpg(); }
+        updateOsdEpg();
+        return;
+      }
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id && !silent) { S.epgLoading = true; renderEpg(); }
+      let programs = [];
+      try {
+        const epg = await ensureM3uEpg();
+        if (!S.m3uMode) return;
+        programs = findM3uPrograms(epg, ch);
+      } catch (e) { log('m3u epg failed', e); programs = []; }
+      S.epgCache.set(cacheKey, { ts: Date.now(), programs });
+      if (S.currentChannelId === ch.id) {
+        S.currentEpgPrograms = programs;
+        if (!S.catchup) updateOsdEpg();
+        if (S.osdVisible) updateOsdProgress();
+      }
+      if (S.activePanel === 'epg' && S.epgChannelId === ch.id) {
+        S.epgList = programs; S.epgLoading = false;
+        const live = findLiveProgram(programs);
+        S.epgFocus = live >= 0 ? live : 0;
+        renderEpg();
+        scrollEpgFocusIntoView();
+      }
       return;
     }
     const cached = cachedEpg(ch.name);
@@ -1104,8 +1278,15 @@
     S.epgFocus = 0;
     el.epgMenu.classList.remove('hidden');
     if (S.m3uMode) {
-      S.epgList = []; S.epgLoading = false;
+      const hit = cachedEpg('m3u:' + ch.id);
+      const programs = hit || S.currentEpgPrograms || [];
+      S.epgList = programs;
+      S.epgLoading = !programs.length && S.m3uEpgUrls.length > 0;
+      const live = findLiveProgram(programs);
+      S.epgFocus = live >= 0 ? live : 0;
       renderEpg();
+      if (!programs.length && S.m3uEpgUrls.length) loadEpgForChannel(ch, false);
+      scrollEpgFocusIntoView();
       return;
     }
     const cached = cachedEpg(ch.name);
@@ -2557,7 +2738,7 @@
   }
 
   // 暴露给自动化测试
-  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el, parseM3UText, openM3UDialog, closeM3UDialog, saveM3UDialog };
+  window.__MP = { S, engine, playChannel, openSettings, closeSettings, openZapping, closeZapping, openEpg, showOsd, hideOsd, api, triggerMarquee, el, parseM3UText, openM3UDialog, closeM3UDialog, saveM3UDialog, parseXmltv, findM3uPrograms };
 
   boot().catch((e) => { console.error('boot failed', e); try { el.authStatus.textContent = '初始化失败: ' + (e && e.message || e); } catch (_) { /* ignore */ } });
 })();

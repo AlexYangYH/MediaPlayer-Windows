@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -517,6 +518,16 @@ func (h *Host) doHTTPRequest(args []json.RawMessage) (any, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
 		return map[string]any{"ok": false, "status": resp.StatusCode, "error": err.Error()}, nil
+	}
+	// 有些站点直接以 .gz 文件提供 XMLTV 节目单（Content-Encoding 为空），这里按魔数解压；
+	// HTTP 层的 Content-Encoding: gzip 已由 Go 的 Transport 自动处理。
+	if len(data) > 2 && data[0] == 0x1f && data[1] == 0x8b {
+		if zr, zerr := gzip.NewReader(bytes.NewReader(data)); zerr == nil {
+			if plain, rerr := io.ReadAll(io.LimitReader(zr, 64<<20)); rerr == nil {
+				data = plain
+			}
+			_ = zr.Close()
+		}
 	}
 	out := map[string]any{
 		"ok":     resp.StatusCode >= 200 && resp.StatusCode < 300,

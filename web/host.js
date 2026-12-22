@@ -745,6 +745,16 @@
           return (r && typeof r === 'object') ? r : { ok: false, error: '读取失败' };
         } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
       },
+      fetch: async (url, timeoutMs) => {
+        await ready;
+        const u = String(url || '').trim();
+        if (!/^https?:\/\//i.test(u)) return { ok: false, error: '无效的地址' };
+        try {
+          const r = await invoke('http:request', { url: u, method: 'GET', timeoutMs: Number(timeoutMs) || 30000 });
+          if (!r || !r.ok) return { ok: false, error: (r && r.error) || ('HTTP ' + ((r && r.status) || 0)) };
+          return { ok: true, text: r.text || '' };
+        } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+      },
       getSource: async () => { await ready; return config.m3uSource || ''; },
       start: async (source) => {
         await ready;
