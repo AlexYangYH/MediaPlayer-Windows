@@ -3,13 +3,13 @@
     "FileVersion": {
       "Major": 1,
       "Minor": 0,
-      "Patch": 11,
+      "Patch": 12,
       "Build": 0
     },
     "ProductVersion": {
       "Major": 1,
       "Minor": 0,
-      "Patch": 11,
+      "Patch": 12,
       "Build": 0
     },
     "FileFlagsMask": "3f",
@@ -21,12 +21,12 @@
   "StringFileInfo": {
     "CompanyName": "MediaPlayer",
     "FileDescription": "MediaPlayer",
-    "FileVersion": "1.0.11",
+    "FileVersion": "1.0.12",
     "InternalName": "MediaPlayer",
     "LegalCopyright": "Copyright (C) MediaPlayer",
     "OriginalFilename": "MediaPlayer.exe",
     "ProductName": "MediaPlayer",
-    "ProductVersion": "1.0.11",
+    "ProductVersion": "1.0.12",
     "Comments": "MediaPlayer for Windows 10/11 (x64)"
   },
   "VarFileInfo": {
