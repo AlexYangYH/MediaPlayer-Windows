@@ -9,7 +9,7 @@ import (
 
 const (
 	AppName          = "MediaPlayer"
-	AppVersion       = "1.0.6"
+	AppVersion       = "1.0.7"
 	AppVersionCode   = 100
 	DefaultServerURL = "http://0.0.0.0:9527"
 	DefaultUA        = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
