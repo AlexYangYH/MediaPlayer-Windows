@@ -2644,6 +2644,17 @@
         }, EDGE_HOVER_MS);
       });
       zoneEl.addEventListener('mouseleave', cancelEdgeTimer);
+      // 热区变宽后会遮住画面的一部分，点击行为与画面区域保持一致
+      zoneEl.addEventListener('click', (e) => {
+        if (S.authVisible || S.pipMode) return;
+        if (S.activePanel) { closeAllPanels(); return; }
+        if (isSeekable() && S.osdVisible) { toggleVodPlay(); return; }
+        showOsd();
+      });
+      zoneEl.addEventListener('dblclick', (e) => {
+        if (S.authVisible || S.activePanel || S.pipMode) return;
+        toggleFullscreenState();
+      });
     };
     armEdge(el.edgeLeft,
       // 没有面板，或当前开着节目单 → 换成频道列表；设置/线路等菜单不打扰

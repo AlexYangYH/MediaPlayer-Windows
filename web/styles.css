@@ -459,7 +459,7 @@ body.is-pip #globalProgress, body.is-pip #announcementBar { display: none !impor
 body.is-pip #toast { bottom: 56px; font-size: 13px; max-width: 90%; }
 
 /* ───────────── 纯鼠标：左右边缘呼出面板热区 + OSD 里的面板按钮 ───────────── */
-.edge-hot { position: absolute; top: 0; bottom: 0; width: 18px; z-index: 30; }
+.edge-hot { position: absolute; top: 0; bottom: 0; width: 54px; z-index: 30; }
 #edgeLeft { left: 0; }
 #edgeRight { right: 0; }
 body.is-pip .edge-hot { display: none; }
