@@ -59,6 +59,8 @@
   const OSD_HIDE_MS = 5000;
   const ZAP_HIDE_MS = 15000;
   const PANEL_MOUSE_HIDE_MS = 2000; // 纯鼠标：鼠标离开面板后 2 秒自动收起
+  const EDGE_HOVER_MS = 500;        // 左右边缘热区需要停留的时间，避免鼠标滑过就弹出面板
+  const EDGE_REOPEN_COOLDOWN_MS = 700; // 面板刚收起后的冷却时间，避免鼠标贴边时反复弹出
   const WHEEL_STEP = 40;            // 滚轮累计阈值（鼠标一格约 100~120，触控板为小步长累积）
   const MAX_AUTO_SKIPS = 5;
 
@@ -90,6 +92,8 @@
     m3uMode: false, m3uSource: '', m3uLoading: false, // M3U 播放列表模式（本地文件 / 订阅链接）
     m3uEpgUrls: [], m3uEpg: null, m3uEpgPromise: null, // M3U 头部 x-tvg-url 节目单源（按顺序回退匹配）
     panelHideTimer: null, // 鼠标离开面板后的自动收起定时器
+  edgeTimer: null, // 边缘热区停留计时器
+  panelClosedAt: 0, // 最近一次面板收起时间（用于边缘热区冷却）
     wheelAccum: 0, wheelTimer: null // 鼠标滚轮累计/防抖
   };
 
@@ -1491,6 +1495,7 @@
     el.epgMenu.classList.add('hidden');
     S.activePanel = null;
     S.epgLoading = false;
+    S.panelClosedAt = Date.now();
   }
 
   // 节目单按日期分组：昨天 / 今天 / 明天 + 月日 星期
@@ -1654,6 +1659,7 @@
     el.zappingMenu.classList.add('hidden');
     clearTimeout(S.zHideTimer); clearTimeout(S.zGroupTimer);
     if (S.activePanel === 'zapping') S.activePanel = null;
+    S.panelClosedAt = Date.now();
   }
 
   function resetZapHideTimer() {
@@ -2622,20 +2628,34 @@
     el.serverLocation.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') closeServerDialog(); if (e.key === 'Enter') { e.preventDefault(); saveServerDialog(); } });
 
     // ── 纯鼠标：屏幕左右边缘热区呼出频道列表 / 节目单（全屏同样生效） ──
+    // 需要鼠标在边缘停留 EDGE_HOVER_MS 才弹出，滑过不会触发；面板刚收起后有一小段冷却
     const edgeCanOpen = () => !S.authVisible && S.mainStarted && !S.pipMode;
-    if (el.edgeLeft) el.edgeLeft.addEventListener('mouseenter', () => {
-      if (!edgeCanOpen()) return;
-      if (S.activePanel === 'zapping') return;
+    const edgeCooling = () => (Date.now() - (S.panelClosedAt || 0)) < EDGE_REOPEN_COOLDOWN_MS;
+    const cancelEdgeTimer = () => { if (S.edgeTimer) { clearTimeout(S.edgeTimer); S.edgeTimer = null; } };
+    const armEdge = (zoneEl, canOpen, openFn) => {
+      if (!zoneEl) return;
+      zoneEl.addEventListener('mouseenter', () => {
+        if (!edgeCanOpen() || !canOpen()) return;
+        cancelEdgeTimer();
+        S.edgeTimer = setTimeout(() => {
+          S.edgeTimer = null;
+          if (!edgeCanOpen() || !canOpen() || edgeCooling()) return;
+          openFn();
+        }, EDGE_HOVER_MS);
+      });
+      zoneEl.addEventListener('mouseleave', cancelEdgeTimer);
+    };
+    armEdge(el.edgeLeft,
       // 没有面板，或当前开着节目单 → 换成频道列表；设置/线路等菜单不打扰
-      if (S.activePanel && S.activePanel !== 'epg') return;
-      openZapping(false);
-    });
-    if (el.edgeRight) el.edgeRight.addEventListener('mouseenter', () => {
-      if (!edgeCanOpen()) return;
-      if (S.activePanel === 'epg') return;
-      if (S.activePanel && S.activePanel !== 'zapping') return;
-      openEpg();
-    });
+      () => S.activePanel !== 'zapping' && (!S.activePanel || S.activePanel === 'epg'),
+      () => { S.panelClosedAt = 0; openZapping(false); });
+    armEdge(el.edgeRight,
+      () => S.activePanel !== 'epg' && (!S.activePanel || S.activePanel === 'zapping'),
+      () => { S.panelClosedAt = 0; openEpg(); });
+    // 面板打开后取消未触发的边缘计时（例如用键盘/按钮呼出面板）
+    const cancelEdgeOnOpen = () => cancelEdgeTimer();
+    if (el.zappingMenu) el.zappingMenu.addEventListener('mouseenter', cancelEdgeOnOpen);
+    if (el.epgMenu) el.epgMenu.addEventListener('mouseenter', cancelEdgeOnOpen);
     // 鼠标移入面板：取消键盘模式的自动收起；鼠标离开面板：2 秒后自动收起
     const armMouseAutoHide = (panelEl, panelName, closeFn) => {
       panelEl.addEventListener('mouseenter', () => { if (S.activePanel === panelName) clearTimeout(S.panelHideTimer); });
