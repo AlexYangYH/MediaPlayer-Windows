@@ -59,7 +59,7 @@
   const OSD_HIDE_MS = 5000;
   const ZAP_HIDE_MS = 15000;
   const PANEL_MOUSE_HIDE_MS = 2000; // 纯鼠标：鼠标离开面板后 2 秒自动收起
-  const EDGE_HOVER_MS = 500;        // 左右边缘热区需要停留的时间，避免鼠标滑过就弹出面板
+  const EDGE_HOVER_MS = 2000;        // 左右边缘热区需要停留的时间，避免鼠标滑过就弹出面板
   const EDGE_REOPEN_COOLDOWN_MS = 700; // 面板刚收起后的冷却时间，避免鼠标贴边时反复弹出
   const WHEEL_STEP = 40;            // 滚轮累计阈值（鼠标一格约 100~120，触控板为小步长累积）
   const MAX_AUTO_SKIPS = 5;
